@@ -1,86 +1,77 @@
 ---
 title: "Deposit and Withdraw"
 sidebarTitle: "Fund Your Account"
-description: "Fund your USD balance from Ethereum, Base, Arbitrum, BNB Chain, a card, or directly on Alephium."
+description: "Check which tokens and networks you can deposit, review the limits, and withdraw to a supported destination."
 ---
 
-Your Aura balance is shown in **USD**. Under the hood trading settles in
-stablecoins on Alephium, but you never need to think about chains, bridges,
-or gas. Deposits are credited to your USD balance, and withdrawals arrive as
-stablecoins wherever you want them.
+Trading on Aura uses USDT on Alephium. Open **Deposit** to see which
+networks and tokens are available for your wallet.
 
 ## Depositing
 
-Open **Deposit** in the top navigation and pick the path that matches where
-your money is:
+Choose how you want to fund your wallet.
 
 <CardGroup cols={2}>
   <Card title="From another chain" icon="arrow-right-arrow-left">
-    Send **USDC or USDT** on Ethereum, Base, Arbitrum, or BNB Chain to your
-    personal deposit address. Most deposits are credited to your USD balance
-    within moments of confirming on the source chain.
+    Choose an available network and token in **Deposit**. If the dialog says
+    other networks are unavailable, use Alephium or wait until your network
+    becomes available.
   </Card>
   <Card title="With a card" icon="credit-card">
-    Buy stablecoins with a debit or credit card through the built-in onramp.
-    They arrive at your deposit address and are credited the same way.
+    If **Use Cash** is available, follow the card checkout for USDC on Base.
   </Card>
   <Card title="On Alephium" icon="bolt">
-    Already on Alephium? Send USDT directly to your wallet address for a
-    near-instant credit with no extra steps.
+    Select Alephium and choose USDT or AURA. The selected token arrives
+    directly in your Aura wallet after network confirmation.
   </Card>
   <Card title="Need help?" icon="life-ring">
-    The deposit dialog shows the exact tokens and chains supported right now,
-    plus live status for each deposit.
+    For a transfer from another network, you can look up its transaction
+    hash in the deposit dialog.
   </Card>
 </CardGroup>
 
 <Steps>
   <Step title="Open the deposit dialog">
-    Click **Deposit** and choose your source chain.
+    Select the network you will send from and the exact token you will
+    transfer. For a deposit from another network, check the minimum and the
+    current instant limit. Amounts below the minimum cannot be credited.
   </Step>
   <Step title="Send to your personal address">
-    Copy your deposit address (or scan the QR) and send USDC/USDT from any
-    wallet or exchange.
+    Match the network and token in your sending wallet or exchange to the
+    selection in Aura. Copy the address or scan the QR code shown for that
+    selection. If the combination is unavailable, do not send.
   </Step>
-  <Step title="Get credited in USD">
-    Your balance updates automatically once the deposit confirms on the source
-    chain, usually within a couple of minutes. Larger amounts take the routed
-    path and land in 30 to 90 minutes, and the dialog tracks the status of
-    every deposit either way.
+  <Step title="Check the transfer">
+    Save the transaction hash. For a deposit from another network, check
+    its status in the dialog after the sending network confirms it.
   </Step>
 </Steps>
 
 <Note>
-  Deposit addresses are **yours** and stay valid, so you can send to the same
-  address again next time or withdraw from an exchange straight to it.
+  Open **Deposit** again before reusing a saved address. Availability and
+  limits can change between transfers.
 </Note>
 
 ## How big amounts settle
 
-There is no maximum. Anything you send gets credited, and the size only
-decides how fast and at what rate:
+For deposits from another network, check the crediting method for your
+selected token and network before you send.
 
-| Tier | Applies to | Arrives in | Fee |
-| --- | --- | --- | --- |
-| **Instant** | Amounts inside the live limits shown in the dialog | 1 to 3 minutes | 0.30% |
-| **Routed** | Anything larger | 30 to 90 minutes | 0.10% plus the actual network cost of moving the funds |
+| Method shown | What it means |
+| --- | --- |
+| **Instant** | Deposits at or above the minimum and within your current instant limit can be credited after network confirmation. |
+| **Routed** | A routed deposit typically takes 30 to 90 minutes and carries a routing fee plus network costs. |
 
-Instant deposits are paid out of stablecoin inventory we hold on Alephium, so
-they land as soon as your source chain confirms. Larger amounts take the routed
-path, where your funds travel the canonical rails themselves and get credited
-on arrival. That path uses none of our inventory, which is why its percentage
-is lower. On a large transfer it usually works out cheaper overall than the
-instant rate.
-
-You never pick a tier. The dialog tells you which one applies, the exact fee,
-and the ETA before you send anything.
+Send above the instant limit only if the dialog says larger deposits can
+use routing for that token and network. If routing is unavailable, stay
+within the displayed instant limit or wait.
 
 ## Fees
 
 | Charge | Amount |
 | --- | --- |
-| Deposit fee | 0.30% instant, or 0.10% plus pass-through costs when routed |
-| Withdrawal fee | Same as deposits |
+| Deposit from another network | See the current instant or routing fee in **Deposit**. Routed deposits also incur pass-through costs. |
+| Withdrawal fee | See the quote in **Withdraw**. |
 | Source-chain gas | Whatever the chain you send from charges, or the card provider's own fee |
 
 Withdrawal quotes show the exact amount that will arrive after fees, and you
@@ -124,20 +115,19 @@ Open **Withdraw** and choose where you want the funds:
 You don't hold ALPH (Alephium's gas token) and you never see gas prompts.
 When an action needs network fees, Aura converts a few cents of your USD
 balance at a posted rate and shows it as a small "network fees" line, always
-denominated in USD. Your first deposit includes a small starting amount of
-network credit, and its cost comes out of the credited balance. See
+denominated in USD. A deposit from another network can fund your initial
+network credit if the deposit covers its cost. See
 [Alephium (ALPH)](/tokens/alph) for details.
 
 ## Troubleshooting
 
 <AccordionGroup>
   <Accordion title="Deposit not credited yet?">
-    - Check the deposit dialog, which shows live status for each deposit.
-    - Confirm the transaction succeeded on the source chain (block explorer).
-    - Large deposits take the routed path, so allow 30 to 90 minutes. The
-      dialog shows which tier your deposit is on.
-    - Deposits below the minimum are paused for review rather than credited.
-      Contact support and we'll sort it out.
+    - Confirm the transaction on the sending network's block explorer.
+    - For a transfer from another network, look up the transaction hash in
+      **Deposit**. Check whether the amount met the minimum and whether the
+      selected token and network supported the amount you sent.
+    - If you need help, give support the network, token and transaction hash.
   </Accordion>
   <Accordion title="Sent an unsupported token or chain?">
     Only send the tokens and chains listed in the deposit dialog. If you sent
