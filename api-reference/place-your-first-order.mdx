@@ -10,6 +10,10 @@ settlement. Orders are **not** individual on-chain CLOB transactions. Do not use
 the deleted `/v1/tx/markets/{address}/orders`, `market-orders`, or per-order
 build/sign/submit flow.
 
+The examples below use selected mainnet USDTeth: ten shares are `10,000,000`
+raw units, and a 0.001-share lot is `1,000` raw units. Read the active
+protocol configuration for the collateral precision and lot on another network.
+
 The secure API path keeps builder identity and user authority separate:
 
 <Steps>
@@ -51,7 +55,7 @@ The secure API path keeps builder identity and user authority separate:
       outcome: 'yes',
       side: 'buy',
       orderType: 'gtc_limit',
-      quantityBaseUnits: baseUnits('1000000000000000000'),
+      quantityBaseUnits: baseUnits('10000000'),
       limitPriceTick: priceTick(625),
       expectedBookVersion: snapshot.bookVersion,
     })
@@ -80,7 +84,7 @@ The secure API path keeps builder identity and user authority separate:
       outcome: 'yes',
       side: 'buy',
       orderType: 'gtc_limit',
-      quantityBaseUnits: baseUnits('1000000000000000000'),
+      quantityBaseUnits: baseUnits('10000000'),
       limitPriceTick: priceTick(625),
       expectedBookVersion: quote.bookVersion,
       expiresAt: new Date(Date.now() + 60_000).toISOString(),
