@@ -70,14 +70,16 @@ cancel signature, or internal custody bytes.
       idempotencyKey: createIdempotencyKey(),
       network: config.network.name,
       tokenId: config.collateral.tokenId,
-      amountBaseUnits: baseUnits('1000000000000000000'),
+      amountBaseUnits: baseUnits('1000000'),
       destinationAddress,
       signerPublicKey,
       signerKeyType: 'gl-secp256k1',
     })
     ```
 
-    The quote returns exact spendability and fee assumptions but no unsigned
+    On selected mainnet USDTeth, `1,000,000` raw units are $1. Use
+    `config.collateral.decimals` for another deployment. The quote returns
+    exact spendability and fee assumptions but no unsigned
     bytes. Reusing the key with different terms conflicts; an expired quote
     requires a new key.
   </Step>
