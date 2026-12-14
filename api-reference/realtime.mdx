@@ -127,7 +127,7 @@ secrets must not be.
   "cursor": "rt2....",
   "bookVersion": "981",
   "data": {
-    "quantityBaseUnits": "1000000000000000000"
+    "quantityBaseUnits": "10000000"
   }
 }
 ```
@@ -135,6 +135,8 @@ secrets must not be.
 The SSE `id:` line is the opaque `rt2` source-vector cursor. The JSON `id` is
 the durable event identity used for deduplication. Numeric protocol values in
 `data` are decimal strings, never JSON numbers.
+The example quantity is ten shares of selected six-decimal mainnet USDTeth;
+use the active protocol configuration for another network's unit size.
 
 ## Private wallet and account events
 
