@@ -193,6 +193,10 @@ current session clears its cookie. `walletAura.auth.revokeAllSessions()` immedia
 invalidates every cookie and bearer token for that wallet, including the
 presented session.
 
+The wallet's **Sign out everywhere** confirmation offers a separate choice
+to also revoke developer keys and restricted trading access. Do not infer
+that those credentials were revoked from session expiry alone.
+
 Cookie-authenticated logout and revocation are writes and require the current
 `x-csrf-token`. Bearer callers are CSRF-exempt. `POST /v1/auth/logout` revokes
 the exact presented session (so copied tokens stop working), clears browser

@@ -144,7 +144,8 @@
           {
             "group": "Reference",
             "pages": [
-              "api-reference/errors"
+              "api-reference/errors",
+              "api-reference/changes"
             ]
           },
           {

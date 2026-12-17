@@ -156,8 +156,10 @@ as minimum proceeds and omits the limit tick.
 ## Follow execution and settlement
 
 Start [private streams](/api-reference/realtime) from an account snapshot
-before submission. Compare the order's intent hash with `id` in
-`GET /v1/users/{address}/orders` and `orderId` in account data.
+before submission. An exact retry repeats the first answer. For current
+state, page through `GET /v1/users/{address}/orders?status=all` with the
+owner's session. Match the intent hash to `id` there and `orderId` in account
+data. The default open-order filter can omit a completed order.
 
 | Observation | How to account for it |
 | --- | --- |

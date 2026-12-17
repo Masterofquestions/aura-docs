@@ -102,9 +102,11 @@ that operation. A header alone cannot recover an order, batch or timer.
 | Webhook creation or rotation | Keep the `idempotency-key` header. An [exact retry](/api-reference/webhooks) can recover the original generation and signing secret for up to 24 hours. |
 | Native withdrawal | Keep the JSON `idempotencyKey` and quote ID. Follow the [withdrawal recovery rules](/api-reference/funding) before creating a replacement. |
 
-An accepted order or cancellation counts even if the receipt is still being
-repaired. Track the existing request. If acceptance is unclear, reconcile
-private orders and account state before taking more action.
+An exact order retry returns the original response. For the current state,
+page through `GET /v1/users/{address}/orders?status=all` with the owner's
+session and match `id` to the intent hash. An accepted order or cancellation
+counts even while its receipt is being repaired. If acceptance is unclear,
+reconcile private orders and account state before taking more action.
 
 For `503 payout_in_progress` check `error.details.cancelQueued`. If true,
 the wallet will retry that cancellation. Treat the order as live until
