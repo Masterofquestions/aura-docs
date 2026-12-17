@@ -39,17 +39,22 @@ Available scopes are:
 - `trade:place` and `trade:cancel`
 - `webhooks:manage`
 
-Key creation is a wallet-session operation:
+Sign in first using the wallet flow below. For a trading integration create
+the key with the builder owner's cookie session. Persist a unique
+`createKeyId` (for example, a UUID) before the call.
 
 ```ts
-const { key, secret } = await aura.developerKeys.create({
-  name: 'production-market-data',
-  scopes: ['market:read', 'realtime:public'],
+const { key, secret } = await walletAura.developerKeys.create({
+  name: 'practice-trading',
+  scopes: ['market:read', 'realtime:public', 'account:read', 'trade:place', 'trade:cancel'],
   expiresInDays: 30,
-})
-
-console.log(key.builderCode)
+}, createKeyId)
 ```
+
+To rotate, persist a different UUID as `rotationId` and call
+`walletAura.developerKeys.rotate(key.id, rotationId)`. Install the replacement
+before sending more builder requests. If a reply is lost, follow the
+[retry rules](/api-reference/integrator-guide).
 
 The secret is displayed once. Aura stores only its digest. Put the returned
 value directly in a server-side secret manager. Rotate it rather than copying it
@@ -70,52 +75,39 @@ key. Key rotation preserves the code.
 
 ## Establish a wallet session
 
-<Steps>
-  <Step title="Request a one-time challenge">
-    ```bash
-    curl -X POST https://api.aura.markets/v1/auth/challenge \
-      -H 'content-type: application/json' \
-      -d '{"address":"3Cef...your-wallet"}'
-    ```
+Use `baseUrl` and `expectedNetwork` from the [same deployment](/api-reference/introduction)
+for each step. This browser example is for a standard grouped Alephium wallet
+on an origin permitted to use the API cookie. Supply its `address`, compressed
+`publicKey` and a wallet adapter `signChallenge` that returns the raw signature
+hex. Embedded Aura wallets use the first-party signer SDK's session exchange
+with its wallet binding and authority epoch.
 
-    The challenge expires after five minutes and is single-use. Issuing it for
-    a known address is preferred. Every session request must echo the exact
-    challenge text, whether or not issuance included an address.
-  </Step>
-  <Step title="Sign the exact challenge text">
-    Use the wallet's `signMessage` operation with the Alephium message hasher.
-    Do not ask for, export, or handle the wallet seed. Aura has no raw seed
-    export flow.
+```ts
+import { createAuraClient } from '@aura/builder-sdk'
 
-    | `keyType` | Use |
-    | --- | --- |
-    | `gl-secp256k1` | Aura's groupless embedded wallet |
-    | `default` | Standard grouped Alephium wallet tooling |
-  </Step>
-  <Step title="Exchange the signature">
-    ```bash
-    curl -X POST https://api.aura.markets/v1/auth/session \
-      -H 'content-type: application/json' \
-      -c cookies.txt \
-      -d '{
-        "address":"3Cef...your-wallet",
-        "publicKey":"0233...compressed-public-key",
-        "signature":"abcd...raw-signature",
-        "keyType":"default",
-        "challenge":"<exact challenge text from step 1>"
-      }'
-    ```
+const publicAura = createAuraClient({ baseUrl })
+const config = await publicAura.protocol.config()
+if (config.network.name !== expectedNetwork) throw new Error('Wrong network')
+const { challenge } = await publicAura.auth.challenge(address)
+const signature = await signChallenge(challenge)
+const response = await fetch(baseUrl + '/v1/auth/session', {
+  method: 'POST',
+  credentials: 'include',
+  headers: { 'content-type': 'application/json' },
+  body: JSON.stringify({ address, publicKey, signature, keyType: 'default', challenge }),
+})
+if (!response.ok) throw new Error('Sign-in failed')
+const { csrf } = await response.json()
+const walletAura = createAuraClient({
+  baseUrl,
+  session: { kind: 'cookie', credentials: 'include', csrfToken: () => csrf },
+})
+```
 
-    This manual example is for standard wallet tooling. Embedded Aura clients
-    use the signer SDK's dedicated API-session exchange, which binds the
-    wallet session and authority epoch; do not manually substitute an embedded
-    signature in this example.
-
-    The browser flow receives an HttpOnly `aura_session` cookie and a CSRF token
-    in the response. Echo the CSRF token in `x-csrf-token` on session-owned
-    mutations.
-  </Step>
-</Steps>
+Sign the exact single-use `challenge` with the wallet's `signMessage` and the
+Alephium message hasher. Echo it unchanged. If it expires, request a new one.
+Keep the HttpOnly cookie in the browser. The SDK sends `csrf` in `x-csrf-token`
+for cookie-authenticated writes. Update it after refreshing the session.
 
 For non-JavaScript implementations, the signed digest is:
 
@@ -127,15 +119,6 @@ The signature is a 64-byte raw `r || s` secp256k1 signature encoded as lowercase
 hex. It is not DER and has no recovery byte.
 
 ## Cookie issuance and retained bearer verification
-
-Browsers should keep the session in the HttpOnly cookie:
-
-```ts
-const aura = createAuraClient({
-  baseUrl: 'https://api.aura.markets',
-  session: { kind: 'cookie', credentials: 'include', csrfToken: () => csrf },
-})
-```
 
 New sessions are issued only through the HttpOnly cookie. `issueToken` is
 rejected; no request-body option exports a session JWT. Use the returned CSRF
@@ -149,12 +132,7 @@ out of URLs, logs and browser localStorage.
 ## Read owner-private account data
 
 ```ts
-const aura = createAuraClient({
-  baseUrl: 'https://api.aura.markets',
-  session: { kind: 'cookie', credentials: 'include', csrfToken: () => csrf },
-})
-
-const account = await aura.account.snapshot(userAddress)
+const account = await walletAura.account.snapshot(address)
 ```
 
 This browser example uses the authenticated cookie. A developer key identifies
@@ -200,18 +178,18 @@ and expiry timestamps, nullable revocation time, and `current`; Aura never
 returns the JWT, CSRF secret, token digest, or a credential fingerprint.
 
 ```ts
-const { sessions } = await aura.auth.listSessions()
+const { sessions } = await walletAura.auth.listSessions()
 
 for (const session of sessions) {
   if (!session.current && session.revokedAt === null) {
-    await aura.auth.revokeSession(session.id)
+    await walletAura.auth.revokeSession(session.id)
   }
 }
 ```
 
 Single-session revocation is intentionally enumeration-safe and idempotent:
 missing, already-revoked, and foreign UUIDs all return `204`. Revoking the
-current session clears its cookie. `revokeAllSessions()` immediately
+current session clears its cookie. `walletAura.auth.revokeAllSessions()` immediately
 invalidates every cookie and bearer token for that wallet, including the
 presented session.
 
@@ -225,7 +203,7 @@ cookies, and still returns `204` when no active session is present.
 | Endpoint | Purpose |
 | --- | --- |
 | `POST /v1/auth/challenge` | Create a short-lived, one-time message to sign. |
-| `POST /v1/auth/session` | Verify ownership and issue the cookie; optionally return a backend bearer token. |
+| `POST /v1/auth/session` | Verify ownership, set the session cookie and return `csrf`. |
 | `GET /v1/auth/session` | Read the current cookie session and CSRF value. |
 | `POST /v1/auth/logout` | Revoke the presented cookie/bearer session and clear cookies; cookie callers send CSRF. |
 | `GET /v1/auth/sessions` | List safe metadata for sessions owned by the authenticated wallet. |

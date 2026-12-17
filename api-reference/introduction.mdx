@@ -15,34 +15,78 @@ require explicit authority from the user.
   or substitute for whichever user authority an operation requires.
 </Warning>
 
+## Practice with the local kit
+
+Aura runs no shared practice market. The local kit will start an Alephium node,
+database, API, sequencer, indexer and wallet service on your machine. It will
+provide test funds and a seeded market with liquidity for a fill.
+
+<Note>
+  The kit is in development. These two commands are placeholders until the kit
+  ships. Use the installation instructions and values from your kit.
+</Note>
+
+```text
+<start-local-kit>
+<run-developer-examples-and-check-amounts>
+```
+
+1. Start the kit. Set `AURA_BASE_URL` to its loopback API origin and
+   `AURA_NETWORK` to the expected network from the kit. In the JavaScript
+   and TypeScript snippets, supply those same values as `baseUrl` (without a
+   trailing slash) and `expectedNetwork`. Keep them together for the entire run.
+2. Use the funded practice wallet to [sign in](/api-reference/authentication),
+   create and rotate a developer key, then grant the builder trading permission.
+3. Read the [network settings and book](/api-reference/quickstart). On the
+   seeded market, [place an order](/api-reference/place-your-first-order),
+   exercise the safety timer, observe a fill and cancel resting quantity.
+4. The example check will compare fills, fees, holds and balances with the
+   expected amounts, then request a [withdrawal](/api-reference/funding) and
+   reconcile the wallet. Stop on any mismatch.
+
+At launch the mainnet origin is `https://api.aura.markets` and the network name
+is `mainnet`. It uses real funds. Never default to that origin for practice.
+Before signing in, compare `GET /v1/protocol/config` with the network,
+[contracts](/resources/contracts) and token ID you expect.
+
 ## Make your first request
+
+No signup or credentials are needed. With the environment set as above, check
+the configuration and list open markets.
 
 <CodeGroup>
 ```bash cURL
-curl -s "https://api.aura.markets/v1/markets?limit=5&status=open"
+curl -fsS "$AURA_BASE_URL/v1/protocol/config"
+curl -fsS "$AURA_BASE_URL/v1/markets?limit=5&status=open"
 ```
 
 ```javascript JavaScript
-const { markets } = await fetch(
-  'https://api.aura.markets/v1/markets?limit=5&status=open'
-).then((response) => response.json())
-
+const api = async path => {
+  const response = await fetch(baseUrl + path)
+  if (!response.ok) throw new Error(String(response.status))
+  return response.json()
+}
+const config = await api('/v1/protocol/config')
+if (config.network.name !== expectedNetwork) throw new Error('Wrong network')
+const { markets } = await api('/v1/markets?limit=5&status=open')
 for (const market of markets) console.log(market.question, market.lifecycle.tradingStatus)
 ```
 
 ```python Python
+import os
 import requests
 
-response = requests.get(
-    "https://api.aura.markets/v1/markets",
-    params={"limit": 5, "status": "open"},
-)
+base = os.environ["AURA_BASE_URL"].rstrip("/")
+config = requests.get(f"{base}/v1/protocol/config", timeout=10)
+config.raise_for_status()
+if config.json()["network"]["name"] != os.environ["AURA_NETWORK"]:
+    raise ValueError("Wrong network")
+response = requests.get(f"{base}/v1/markets", params={"limit": 5, "status": "open"}, timeout=10)
+response.raise_for_status()
 for market in response.json()["markets"]:
     print(market["question"], market["lifecycle"]["tradingStatus"])
 ```
 </CodeGroup>
-
-No signup, key, or header is needed for this public read.
 
 ## API model
 
@@ -67,8 +111,14 @@ No signup, key, or header is needed for this public read.
 - **Webhooks.** Developer webhooks share the durable event backbone, use HMAC
   signatures, and deliver at least once.
 
-All financial quantities are canonical decimal strings. Do not parse token
-base units, P&L, fees or volume through JavaScript `number`.
+Keep base-unit strings exact with `BigInt`. Use decimal arithmetic for human
+amounts and fill probabilities. Quotes and orders take integer price ticks.
+The [quickstart](/api-reference/quickstart) maps each field to its unit.
+
+## Compatibility
+
+From mainnet launch, the compatibility promise covers every published operation.
+Before launch the API may change without notice. From launch, Aura will announce breaking changes before they take effect.
 
 <CardGroup cols={2}>
   <Card title="Your first API call" icon="play" href="/api-reference/quickstart">
@@ -94,29 +144,9 @@ base units, P&L, fees or volume through JavaScript `number`.
   </Card>
 </CardGroup>
 
-## Base URLs
-
-<CodeGroup>
-```text Mainnet
-https://api.aura.markets
-```
-
-```text Testnet
-https://api.testnet.aura.markets
-```
-
-```text Local
-http://localhost:3001
-```
-</CodeGroup>
-
-Build against testnet first. Before every session, read
-`/v1/protocol/config` and verify the network and contract configuration you
-expected.
-
 ## Specifications and SDK
 
 The public OpenAPI 3.1 document is served from
 [`/openapi.json`](https://api.aura.markets/openapi.json). The TypeScript builder
-SDK is `@aura/builder-sdk`; it includes exact-money types, header-based auth,
+SDK is `@aura/builder-sdk`. It includes exact-money types, cookie sessions,
 fetch-SSE resume/reset handling and webhook verification.
