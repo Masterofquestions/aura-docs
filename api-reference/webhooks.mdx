@@ -114,10 +114,25 @@ number. Deduplicate by event ID.
 
 ## Recover delivery or a gap in source history
 
-Find the endpoint in `aura.webhooks.list()`. Inspect `status`, `pauseReason`
-and, for a disabled endpoint, `disabledReason`. Use the endpoint's `id` below.
+Find the endpoint in `aura.webhooks.list()`. Check `replayNotice` even when
+`status` is `active` and `pauseReason` is null. A notice has a `reason` and
+a readable `message`. No notice means this field is null.
 
-| Reason | Action |
+| `replayNotice.reason` | What to do and when it clears |
+| --- | --- |
+| `catching_up` | Keep accepting deliveries. Aura queues retained events in order until it reaches the captured stream positions. |
+| `replay_deferred` | Aura retries automatically. The notice clears when replay succeeds. |
+| `source_unavailable` | Wait for the source to serve the subscription again. |
+| `timeout` | Aura retries the scan until it finishes within the time limit. |
+| `invalid_subscription` | Check the topics and account. The notice clears when Aura can replay the subscription. |
+| `invalid_stored_topics` | Correct the saved topics. The notice clears when a scan reads them successfully. |
+| `invalid_stored_position` | Verify again to establish a new position and reconcile the gap. |
+| `retention_exceeded` | History expired and the endpoint paused with `realtime_retention-exceeded`. Verify again and reconcile. Resume alone cannot recover the missing events. |
+
+For a paused endpoint, check `pauseReason`. For a disabled endpoint, use
+`disabledReason`. Use the endpoint's `id` in the calls below.
+
+| Pause or disable reason | Action |
 | --- | --- |
 | `manual` or `realtime_source-unavailable` | After the pause or outage, use `aura.webhooks.resume(id)` if verified. This keeps the old source position. |
 | `realtime_retention-exceeded`, `realtime_generation-changed`, `realtime_source-restored` or `invalid_stored_position` | Complete a fresh verification and reconcile the gap as described below. |
@@ -168,6 +183,13 @@ When updating only the name or URL of an already-private endpoint, call
 `aura.webhooks.update(id, patch, { authorizePrivateTopics: true })` so the SDK
 includes the matching session and CSRF proof. Public-only management omits the
 wallet session.
+
+The account owner can check `walletAura.account.listWebhookAuthorizations(address)`.
+Revoking an endpoint's current developer key immediately shows the endpoint
+and its private authorization as `revoked`, with `pauseReason` set to
+`developer_key_revoked`. [Replacing a key](/api-reference/authentication#replace-a-developer-key)
+moves its non-revoked endpoints to the new key. Trading access still requires
+new consent for that key ID.
 
 Independent endpoints may deliver concurrently, but each endpoint retains its
 own durable order. The worker defaults to 64 endpoint lanes (deployment range

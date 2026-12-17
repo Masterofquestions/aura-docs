@@ -14,11 +14,6 @@
       "host": "api.aura.markets",
       "protocol": "https",
       "description": "Production Aura API."
-    },
-    "testnet": {
-      "host": "api.testnet.aura.markets",
-      "protocol": "https",
-      "description": "Testnet Aura API."
     }
   },
   "channels": {
@@ -59,16 +54,17 @@
         "payload": { "$ref": "#/components/schemas/realtimeEvent" },
         "examples": [
           {
-            "name": "Order accepted",
+            "name": "Public book update",
+            "summary": "An absolute YES bid of ten shares at 625 ticks with six decimal places per share. Use the market ID and cursor from your own snapshot.",
             "payload": {
               "schemaVersion": 2,
               "id": "sequencer:generation-1:184392:0",
-              "type": "order.accepted",
+              "type": "book.levels_changed",
               "occurredAt": "2026-08-10T20:00:00.000Z",
-              "stream": "market:abc123:book",
+              "stream": "market:abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789:book",
               "streams": [
-                { "stream": "market:abc123:book", "sequence": "981" },
-                { "stream": "user:3CefExample:orders", "sequence": "44" }
+                { "stream": "market:abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789:book", "sequence": "981" },
+                { "stream": "book-ticker:all", "sequence": "1547" }
               ],
               "source": {
                 "name": "sequencer",
@@ -78,12 +74,16 @@
                 "hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
               },
               "cursor": "rt2.eyJ2IjoyLCJzb3VyY2VzIjp7InNlcXVlbmNlciI6eyJnZW5lcmF0aW9uIjoiZ2VuZXJhdGlvbi0xIiwic2VxdWVuY2UiOiIxODQzOTIiLCJvcmRpbmFsIjowLCJoYXNoIjoiMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZiJ9fX0",
-              "marketId": "abc123",
-              "orderId": "order-123",
+              "marketId": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
               "bookVersion": "981",
               "data": {
-                "quantityBaseUnits": "1000000000000000000",
-                "side": "buy"
+                "marketId": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+                "changes": [
+                  { "side": "bid", "priceTick": "625", "quantity": "10000000" }
+                ],
+                "bestBid": { "side": "bid", "priceTick": "625", "quantity": "10000000" },
+                "bestAsk": null,
+                "spreadTicks": null
               }
             }
           }

@@ -279,8 +279,11 @@ limits. A `429` includes rate-limit headers; do not reconnect in a tight loop.
 
 ## Book and settlement correctness
 
-An immediate public book is suitable for execution. A separate aged qualified
-book may be used for pricing/reward calculations; do not conflate the two.
+While the sequencer works through a settlement backlog, the live stream can
+still show an old price level that no longer qualifies for a fill. Fetch a
+fresh `/v1/realtime/book/{marketId}/snapshot` before acting on a price.
+Use its `bookVersion` for a new quote. The separate aged book used for
+pricing and rewards serves a different purpose.
 
 A match can be provisional before funding and Clearinghouse settlement. Handle
 `settled`, `unwound`, `funding-failed` and reorg/recovery corrections. Final
