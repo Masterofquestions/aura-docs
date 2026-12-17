@@ -255,7 +255,7 @@ last safe cursor. Handle the complete code set:
 | `session_expired`, `session_revoked` | Obtain a new wallet session before reconnecting a private stream. |
 | `session_revalidation_unavailable` | Keep private state frozen and retry only after session validation recovers. |
 | `developer_key_revoked`, `developer_key_expired` | Stop using the key and reconnect with an active replacement. |
-| `developer_key_rotated`, `developer_key_generation_changed` | Reload the current key generation from the secret manager before reconnecting. |
+| `developer_key_rotated`, `developer_key_generation_changed` | Reload the current key from the secret manager before reconnecting. Trading requires [new permission for a replacement key](/api-reference/authentication#replace-a-developer-key). |
 | `developer_key_scope_changed` | Reconnect only with a key that still grants every requested stream scope. |
 | `developer_key_revalidation_unavailable` | Keep state frozen and retry with backoff after key validation recovers. |
 | `source_unavailable` | Preserve the last snapshot/cursor and retry after the advertised source recovers. |

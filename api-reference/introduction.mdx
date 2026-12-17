@@ -35,8 +35,9 @@ provide test funds and a seeded market with liquidity for a fill.
    `AURA_NETWORK` to the expected network from the kit. In the JavaScript
    and TypeScript snippets, supply those same values as `baseUrl` (without a
    trailing slash) and `expectedNetwork`. Keep them together for the entire run.
-2. Use the funded practice wallet to [sign in](/api-reference/authentication),
-   create and rotate a developer key, then grant the builder trading permission.
+2. [Sign in with the embedded practice wallet](/api-reference/authentication#embedded-wallet).
+   Create and [rotate a developer key](/api-reference/authentication#replace-a-developer-key)
+   before granting trading permission. Use the replacement key's ID and code.
 3. Read the [network settings and book](/api-reference/quickstart). On the
    seeded market, [place an order](/api-reference/place-your-first-order),
    exercise the safety timer, observe a fill and cancel resting quantity.

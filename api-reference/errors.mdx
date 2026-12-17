@@ -40,7 +40,9 @@ signatures or raw signed payloads in logs or support messages.
 - `account_scope_mismatch` / `account_forbidden`: the requested account is not
   the signed-in wallet.
 - `idempotency_secret_unrecoverable` applies to a committed developer-key
-  operation. List the keys and rotate the affected key if its secret was lost.
+  operation. List the keys and identify the committed key. If you lost its
+  secret, [replace it and renew trading access](/api-reference/authentication#replace-a-developer-key).
+  Each trader must grant access to the new key ID.
 - For a lost webhook creation or rotation reply, [retry exactly](/api-reference/webhooks)
   within 24 hours. On `webhook_secret_replay_expired` the original key is
   spent. Check the endpoint and generation before deciding whether to rotate.

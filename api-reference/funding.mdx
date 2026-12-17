@@ -9,8 +9,8 @@ requires the matching wallet session. Withdrawal quote/build calls also require
 CSRF for cookie sessions and explicitly reject developer keys and restricted
 trading authorizations.
 
-Use the cookie client `walletAura` from [authentication](/api-reference/authentication)
-and the same `expectedNetwork` throughout. Keep withdrawals in the first-party
+Use the [embedded wallet](/api-reference/authentication#embedded-wallet)
+cookie client `walletAura` and the same `expectedNetwork` throughout. Keep withdrawals in the first-party
 wallet flow. The builder's trading grant cannot approve them.
 
 ## Balance and deposit requirements

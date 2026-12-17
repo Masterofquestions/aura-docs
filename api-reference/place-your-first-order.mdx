@@ -15,11 +15,14 @@ for the builder to sign.
 1. [Sign in](/api-reference/authentication) as the builder owner. Create a
    developer key with `trade:place` and `trade:cancel`. Add `market:read`,
    `account:read` and `realtime:public` for the corresponding reads.
-2. Have the trader grant the exact `key.builderCode` permission to place and
-   cancel this order in Aura's first-party console. Check the market, side,
-   outcome, spend caps and expiry. A freeze revokes grants. After thaw, get
-   a fresh grant and reconcile prior requests before starting new ones.
-3. Use the trader's cookie client `walletAura` for quotes and private reads.
+2. Give the trader both `key.id` and `key.builderCode` for the
+   [console grant](/api-reference/authentication#grant-access-to-one-key).
+   A [replacement key](/api-reference/authentication#replace-a-developer-key)
+   needs a new grant. Check market, side, outcome, caps and expiry.
+   A freeze revokes grants. After thaw, get a fresh grant and reconcile prior
+   requests before starting new ones.
+3. Use the trader's [embedded wallet](/api-reference/authentication#embedded-wallet)
+   client `walletAura` for quotes and private reads.
    Use a **server-side** client for submission. Supply `developerKey` and
    `tradingAuthorization` from the builder's secret store. Never put them in
    the browser. Use the same `baseUrl` and `expectedNetwork` on both sides.
