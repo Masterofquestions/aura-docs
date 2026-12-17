@@ -39,8 +39,11 @@ signatures or raw signed payloads in logs or support messages.
   scope. A wallet session does not add that scope.
 - `account_scope_mismatch` / `account_forbidden`: the requested account is not
   the signed-in wallet.
-- `idempotency_secret_unrecoverable`: an earlier request created a one-time
-  secret. Aura cannot show it again; rotate the key/webhook.
+- `idempotency_secret_unrecoverable` applies to a committed developer-key
+  operation. List the keys and rotate the affected key if its secret was lost.
+- For a lost webhook creation or rotation reply, [retry exactly](/api-reference/webhooks)
+  within 24 hours. On `webhook_secret_replay_expired` the original key is
+  spent. Check the endpoint and generation before deciding whether to rotate.
 - stale book/version errors: fetch a new book or quote and ask the user to
   accept changed execution terms.
 - private webhook authorization errors: the matching wallet must authorize or
@@ -71,7 +74,7 @@ than guessing.
 
 ## Safe retry rules
 
-1. Reuse the same idempotency key only for the same logical write.
+1. Check the [operation-specific retry rules](/api-reference/integrator-guide) for the exact body or key to preserve.
 2. Do not retry a non-idempotent write merely because the response was lost;
    first query its status or reconcile its transaction/order identifier.
 3. Batch cancellation can partially succeed. Process each result instead of

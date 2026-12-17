@@ -16,21 +16,46 @@ only one private account.
 
 ## Create and verify an endpoint
 
+Use a server-side SDK client `aura` with the managing developer key. Choose
+your HTTPS receiver URL and persist the body and a new UUID (`createId`)
+before sending the request.
+
 ```ts
 const { endpoint, secret } = await aura.webhooks.create({
   name: 'production-events',
-  url: 'https://builder.example.com/aura/webhooks',
+  url: receiverUrl,
   topics: ['trades:all'],
-})
+}, createId)
 ```
 
-Creation needs an `idempotency-key`; the SDK creates one by default. The secret
-is shown once and must go directly into a server-side secret manager.
+Store the secret in a server-side secret manager. Aura sends a signed
+`webhook.endpoint_verification` event. Verify it and echo `data.challenge`
+in the `x-aura-webhook-challenge` response header with a 2xx response
+within 15 minutes. Echo a valid duplicate challenge too. Check that the
+endpoint becomes `active`.
 
-Aura sends a signed `webhook.endpoint_verification` event. After verifying the
-signature, echo `data.challenge` in the
-`x-aura-webhook-challenge` response header. The endpoint becomes active only
-after this succeeds.
+## Recover a lost create or rotation reply
+
+The SDK sends `idempotency-key`. Pass the saved UUID explicitly.
+A new default value on each attempt would identify a different operation.
+For rotation, persist a separate UUID and use
+`aura.webhooks.rotateSecret(endpoint.id, rotationId)`.
+
+1. With the same developer key, retry the same operation, body or endpoint
+   and original idempotency key. For up to **24 hours** an exact retry can
+   return the original secret and generation while retained and authorized.
+   It does not restart the challenge or extend the window.
+2. Read `(await aura.webhooks.list()).endpoints`. Compare the live endpoint
+   ID, status and `secretGeneration` with the reply before installing the
+   secret. The original response can describe an earlier verification state.
+3. A `409 webhook_idempotency_conflict` means the terms differ. Check the
+   saved request. On `webhook_secret_replay_expired` the key remains spent.
+   On `webhook_secret_unrecoverable` check current authority and generation.
+   If the active generation's secret is still missing and unrecoverable,
+   rotate the current endpoint with a fresh key, install the secret and
+   verify again. Revoked endpoints are terminal.
+
+Developer key secrets have [different recovery rules](/api-reference/errors).
 
 ## Verify before parsing
 
@@ -55,17 +80,23 @@ import {
   parseAuraWebhook,
 } from '@aura/builder-sdk/webhooks'
 
-const rawBody = new Uint8Array(await request.arrayBuffer())
-const event = await parseAuraWebhook({
-  secret: await secretManager.read('aura/webhook'),
-  rawBody,
-  headers: request.headers,
-})
-
-await consumeOnce(request.headers.get('x-aura-webhook-id')!, event)
-const challenge = auraWebhookChallengeResponse(event)
-return new Response(null, { status: 204, headers: challenge?.headers })
+async function receive(request: Request) {
+  const rawBody = new Uint8Array(await request.arrayBuffer())
+  const event = await parseAuraWebhook({
+    secret: await secretManager.read('aura/webhook'),
+    rawBody,
+    headers: request.headers,
+  })
+  const challenge = auraWebhookChallengeResponse(event)
+  if (!challenge) {
+    await consumeOnce(request.headers.get('x-aura-webhook-id')!, event)
+  }
+  return new Response(null, { status: 204, headers: challenge?.headers })
+}
 ```
+
+Use your own secret store and transactional `consumeOnce` handler. Return
+a failure response if verification throws or persistence fails.
 
 Do not parse and reserialize JSON before verification. Whitespace and property
 order are part of the signed body. The helper rejects timestamps outside five
@@ -77,9 +108,47 @@ Put `x-aura-webhook-id` in a table with a unique constraint in the same
 transaction as your state change. If the ID was already consumed, return a 2xx
 response without repeating the side effect.
 
-Retries use exponential backoff. Repeated failures eventually disable or pause
-the endpoint. Fix the consumer, inspect delivery attempts, resume the endpoint
-and use manual replay for selected durable deliveries.
+An attempt has 10 seconds total, including DNS lookup. A lookup timeout
+counts as a failure. An interrupted send can repeat with the same attempt
+number. Deduplicate by event ID.
+
+## Recover delivery or a gap in source history
+
+Find the endpoint in `aura.webhooks.list()`. Inspect `status`, `pauseReason`
+and, for a disabled endpoint, `disabledReason`. Use the endpoint's `id` below.
+
+| Reason | Action |
+| --- | --- |
+| `manual` or `realtime_source-unavailable` | After the pause or outage, use `aura.webhooks.resume(id)` if verified. This keeps the old source position. |
+| `realtime_retention-exceeded`, `realtime_generation-changed`, `realtime_source-restored` or `invalid_stored_position` | Complete a fresh verification and reconcile the gap as described below. |
+| `verification_expired` | Request a new challenge and verify again. |
+| `invalid_stored_topics` | Replace the topics with `aura.webhooks.update(id, { topics })`, including the matching consent for private topics, then resume. |
+| `delivery_attempts_exhausted` | Inspect `aura.webhooks.deliveries(id)` and fix the receiver. Resume if `verifiedAt` is set, otherwise verify again. |
+| `unknown` | Contact support with the endpoint ID before changing its position. |
+
+A delivery can disable the endpoint after 12 failed attempts. Separately,
+12 consecutive faults in stored topics or position can disable scanning.
+An outage of a source does not count against that second limit. For
+`409 webhook_busy` or a temporary `503`, honor the retry hint.
+
+### Reconcile across a new verification
+
+A gap can pause scanning before Aura creates delivery rows. Resume alone
+keeps the old position. Successful verification starts at the **current**
+position of each source. This also matters after rotation.
+
+1. Keep your last good checkpoint. Call `aura.webhooks.verify(id)` if a new
+   challenge is needed, echo the signed challenge and wait for `active`.
+   Buffer incoming events durably while rebuilding.
+2. Reconcile from that checkpoint through activation. For public markets
+   refresh the book snapshot, lifecycle and paged trade history. For private
+   topics refresh the account, orders, fills, [funding history and returns](/api-reference/funding).
+   Check all subscribed sources. If history is incomplete, flag the gap.
+3. Apply buffered changes, deduplicate overlaps and save the new state.
+   Resume does not retry dead deliveries. Once active, use
+   `aura.webhooks.replayDelivery(id, deliveryId)` for a selected stored event.
+   Manual replay cannot recover events that were never queued or replay a
+   verification challenge.
 
 ## Rotation and private authorization
 
@@ -87,10 +156,13 @@ Rotating a webhook secret invalidates the old secret and requires verification
 again. Coordinate rotation with your secret store and deployment so there is no
 period where neither value is available.
 
-Private authorization expires with the user's session and can be renewed by the
-matching wallet. The user can list and revoke authorized endpoints through
-their account even without the builder's developer key. Revocation terminates
-queued private deliveries.
+Private consent follows the authorizing session. Delivery can wait with
+`authority_unavailable` if Aura cannot check it. The matching wallet can
+renew through `aura.webhooks.renewPrivateAuthorization(id)` or revoke
+access from the account without the developer's key. Edits retain queued
+private events only while authorized. Owner revocation stops queued private
+delivery immediately. One notification already connecting per endpoint may
+still arrive up to about 10 seconds later.
 
 When updating only the name or URL of an already-private endpoint, call
 `aura.webhooks.update(id, patch, { authorizePrivateTopics: true })` so the SDK

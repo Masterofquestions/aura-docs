@@ -81,21 +81,40 @@ Webhooks are durable, ordered per endpoint and delivered at least once.
 - Deduplicate on `x-aura-webhook-id` with a database unique constraint.
 - Return success for an already-consumed event ID.
 - Echo the signed verification challenge header for endpoint activation.
-- Keep the one-time secret in a server-side secret manager and rotate it.
-- Inspect attempts and manually replay only after the handler is fixed.
+- Store each signing secret by endpoint and generation in a server-side secret manager.
+- Inspect attempts. For a source gap, [verify again and reconcile](/api-reference/webhooks) before relying on the feed.
 
 Private topics need a live authorization from the matching user. The user can
 revoke private webhook access without the builder's developer key.
 
 ## Idempotent writes and partial success
 
-Provide a fresh, stable `idempotency-key` for each logical write and reuse it
-only when retrying that same operation. If a one-time developer or webhook
-secret was lost after a successful request, Aura cannot recover it; rotate the
-created credential instead.
+Persist the request before sending it. On a lost reply, use the rule for
+that operation. A header alone cannot recover an order, batch or timer.
 
-Batch cancellation is non-atomic. Read every per-order result. A fill and a
-cancel may race, so a mixed response is not a transport failure.
+| Operation | Identity and recovery |
+| --- | --- |
+| `POST /v1/orders` | The normalized body is scoped to the trading authorization and its generation. Reuse the exact `clientOrderId`, `expiresAt`, market, side, outcome, quantity or budget, price, limits and book version. Changing even the expiry creates a different request. Reconcile before changing terms or grants. |
+| `POST /v1/orders/cancel` | Keep the exact unsigned command and its kind. Reconcile the target order before issuing another command. |
+| `POST /v1/orders/cancel-batch` | Persist `idempotencyKey` **in JSON** with the selection. Send that key in JSON to `POST /v1/orders/cancel-batch/status`. Retry the same page unchanged after a temporary failure. Advance with `beforeSequence` from `selection.nextBeforeSequence` and a fresh key only when `selection.truncated` is true. |
+| Dead-man switch | Arm with `idempotencyKey` and `timeoutMs` in JSON. Refresh and disarm each take a new `idempotencyKey` in JSON. Retry the same action with the same key. Check `POST /v1/orders/dead-man-switch/status` with `{}`. A new heartbeat is a new action. |
+| Developer key creation or rotation | Save the `idempotency-key` header. After a lost reply retry unchanged. On `idempotency_secret_unrecoverable`, list the keys, identify the committed key and rotate it with a fresh key for the operation if needed. |
+| Webhook creation or rotation | Keep the `idempotency-key` header. An [exact retry](/api-reference/webhooks) can recover the original generation and signing secret for up to 24 hours. |
+| Native withdrawal | Keep the JSON `idempotencyKey` and quote ID. Follow the [withdrawal recovery rules](/api-reference/funding) before creating a replacement. |
+
+An accepted order or cancellation counts even if the receipt is still being
+repaired. Track the existing request. If acceptance is unclear, reconcile
+private orders and account state before taking more action.
+
+For `503 payout_in_progress` check `error.details.cancelQueued`. If true,
+the wallet will retry that cancellation. Treat the order as live until
+confirmed. Otherwise wait for `Retry-After` before retrying the identical
+request. Aura does not automatically retry a blocked order.
+
+A restricted batch can be refused as a whole before signing if any target
+is unknown or outside the grant. Once admitted, cancellation is non-atomic.
+Read every item, including on HTTP `207`. A fill can win the race on one
+order while another cancellation succeeds.
 
 ## Transaction reconciliation
 
