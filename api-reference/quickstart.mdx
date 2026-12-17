@@ -126,19 +126,42 @@ before placing anything. A quote never reserves a fill.
 
 ## 5. Read settled history
 
+Both endpoints use a default and maximum page size of 200 at launch.
+A full day can have 288 five-minute candles and 1,440 one-minute book
+samples. Keep the same time window and follow
+each endpoint's own `pagination.nextCursor` until it is `null`.
+
 ```ts
-const end = Date.now()
-const window = {
+const end = Math.floor(Date.now() / 300_000) * 300_000
+const range = {
   from: new Date(end - 86_400_000).toISOString(),
   to: new Date(end).toISOString(),
+  limit: 200,
 }
-const candles = await aura.markets.candles(marketAddress, { ...window, interval: '5m' })
-const retainedBook = await aura.markets.microstructure(marketAddress, window)
+const query = { ...range, interval: '5m' } as const
+let candlePage = await aura.markets.candles(marketAddress, query)
+const candles = [...candlePage.candles]
+while (candlePage.pagination.nextCursor !== null) {
+  candlePage = await aura.markets.candles(marketAddress, {
+    ...query, cursor: candlePage.pagination.nextCursor,
+  })
+  candles.push(...candlePage.candles)
+}
+
+let bookPage = await aura.markets.microstructure(marketAddress, range)
+const retainedBook = [...bookPage.samples]
+while (bookPage.pagination.nextCursor !== null) {
+  bookPage = await aura.markets.microstructure(marketAddress, {
+    ...range, cursor: bookPage.pagination.nextCursor,
+  })
+  retainedBook.push(...bookPage.samples)
+}
 ```
 
-Candles aggregate settled Clearinghouse fills. Microstructure is sampled
-book history. Keep gaps in the observations instead of filling them with
-today's book.
+Both lists arrive newest first. The window starts at `from` and excludes
+`to`, here the last completed five-minute boundary. Candles aggregate
+settled Clearinghouse fills. Microstructure is sampled book history.
+Keep gaps in the observations instead of filling them with today's book.
 
 <CardGroup cols={2}>
   <Card title="Realtime stream" icon="bolt" href="/api-reference/realtime">
