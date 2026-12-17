@@ -5,142 +5,206 @@ description: "Set up secure BUY/SELL trading with separate builder identity and 
 keywords: ["Aura trading API", "prediction market bot", "developer key", "restricted trading authorization"]
 ---
 
-Aura trading is instant off-chain matching with batched Clearinghouse
-settlement. Orders are **not** individual on-chain CLOB transactions. Do not use
-the deleted `/v1/tx/markets/{address}/orders`, `market-orders`, or per-order
-build/sign/submit flow.
+Practice on the [local kit](/api-reference/introduction) first. This example
+buys YES with a limit of 0.625. The sequencer matches orders off-chain and
+the Clearinghouse settles batches. There is no per-order on-chain transaction
+for the builder to sign.
 
-The secure API path keeps builder identity and user authority separate:
+## Prepare two clients
 
-<Steps>
-  <Step title="Read the active protocol configuration">
-    ```ts
-    const config = await aura.protocol.config()
-    if (config.network.name !== expectedNetwork) throw new Error('wrong Aura network')
-    ```
+1. [Sign in](/api-reference/authentication) as the builder owner. Create a
+   developer key with `trade:place` and `trade:cancel`. Add `market:read`,
+   `account:read` and `realtime:public` for the corresponding reads.
+2. Have the trader grant the exact `key.builderCode` permission to place and
+   cancel this order in Aura's first-party console. Check the market, side,
+   outcome, spend caps and expiry. A freeze revokes grants. After thaw, get
+   a fresh grant and reconcile prior requests before starting new ones.
+3. Use the trader's cookie client `walletAura` for quotes and private reads.
+   Use a **server-side** client for submission. Supply `developerKey` and
+   `tradingAuthorization` from the builder's secret store. Never put them in
+   the browser. Use the same `baseUrl` and `expectedNetwork` on both sides.
 
-    Use its collateral decimals, lot size, fee rate, lifetime and batch limits.
-    Do not copy these values from a tutorial.
-  </Step>
-  <Step title="Create a narrowly scoped developer key">
-    The builder owner creates a key with only the needed scopes, for example
-    `market:read`, `realtime:public`, `account:read`, `trade:place` and
-    `trade:cancel`. The key controls identity and quota, not assets.
-    Save the returned `key.builderCode` as the builder's canonical public
-    attribution identity. It is not a secret.
-  </Step>
-  <Step title="Establish a wallet session for private reads">
-    The user signs a one-time Aura login challenge. Use the resulting session
-    for spendable-aware quotes, account snapshots and private realtime topics.
-    The order write itself uses the developer key plus the restricted trading
-    authorization, not this session bearer.
-  </Step>
-  <Step title="Have the user create restricted trading authority">
-    The authorization is held by Aura's enclave and limited by expiry and
-    trading caps. The user can inspect, rotate and revoke it. Neither seed
-    material nor intent/cancel signatures are exposed to the builder. Creation
-    happens only in Aura's signer iframe/first-party authorization console; its
-    one-time `aura_trade_…` secret is delivered to the chosen builder for
-    server-side storage. The user binds the authorization to the exact
-    `builderCode` returned with the developer key; Aura rejects order writes
-    when those identities do not match.
-  </Step>
-  <Step title="Preview BUY or SELL with the canonical matcher">
-    ```ts
-    const quote = await aura.markets.quote(marketAddress, {
-      outcome: 'yes',
-      side: 'buy',
-      orderType: 'gtc_limit',
-      quantityBaseUnits: baseUnits('1000000000000000000'),
-      limitPriceTick: priceTick(625),
-      expectedBookVersion: snapshot.bookVersion,
-    })
-    ```
+```ts
+import { baseUnits, createAuraClient, priceTick } from '@aura/builder-sdk'
 
-    Check `expiresAt`, warnings, required collateral, unfilled quantity and the
-    current book version. A quote is never a guaranteed fill.
-  </Step>
-  <Step title="Submit idempotently and observe lifecycle events">
-    Semantic order submission is `POST /v1/orders` with a developer key in
-    `x-aura-developer-key` and the user's authorization in
-    `x-aura-trading-authorization`. Aura derives the authorization owner,
-    registered-market witness, network, nonce, timestamps and intent, injects
-    the authenticated key's canonical `builderCode`, then signs and submits
-    internally. Do not add a caller-selected `builderCode` to the order body;
-    it is not accepted. The
-    response contains an intent hash and may contain a public sequencer-signed
-    acknowledgement for client verification. It never contains the intent's
-    custody signature, a cancellation authorization or a reusable signing
-    grant.
+const tradingAura = createAuraClient({ baseUrl, developerKey, tradingAuthorization })
+```
 
-    ```ts
-    const placed = await aura.orders.place({
-      clientOrderId: baseUnits('42'),
-      marketId: quote.marketId,
-      outcome: 'yes',
-      side: 'buy',
-      orderType: 'gtc_limit',
-      quantityBaseUnits: baseUnits('1000000000000000000'),
-      limitPriceTick: priceTick(625),
-      expectedBookVersion: quote.bookVersion,
-      expiresAt: new Date(Date.now() + 60_000).toISOString(),
-    })
-    ```
+The SDK sends `x-aura-developer-key` and `x-aura-trading-authorization`
+on `POST /v1/orders`. Aura supplies attribution, verifies the grant and
+signs internally. Leave `builderCode` out of the body.
 
-    Supply exactly one of `quantityBaseUnits` or BUY-only `spendBaseUnits`.
-    IOC SELL requires `costBoundBaseUnits` as minimum proceeds. The API rejects
-    stale, expired or authorization-policy-violating requests.
+## Size the order from the network settings
 
-    Persist the exact body. After an ambiguous transport failure, retry the
-    same `clientOrderId`, `expiresAt` and terms; recomputing expiry creates a new
-    logical request.
+Supply the selected `marketAddress` from the [quickstart](/api-reference/quickstart).
+Check the deployment and read a fresh book. The examples below show the
+wallet-side calculation and the server-side write separately.
 
-    An accepted order is initially provisional. Subscribe to the user's order,
-    funding, settlement and account topics after the account snapshot cursor.
-    Treat settlement confirmation as final for analytics; an earlier match can
-    still unwind or fail funding.
-  </Step>
-</Steps>
+```ts
+const config = await walletAura.protocol.config()
+if (config.network.name !== expectedNetwork) throw new Error('Wrong network')
+const market = await walletAura.markets.get(marketAddress)
+const marketId = market.lifecycle.marketId
+if (!marketId || market.lifecycle.registrationStatus !== 'registered' ||
+    market.lifecycle.tradingStatus !== 'open') throw new Error('Market not ready')
+const snapshot = await walletAura.snapshots.book(marketId)
+if (snapshot.marketId !== marketId || snapshot.tradingStatus !== 'open') {
+  throw new Error('Refresh market and book')
+}
 
-## Order state is not one boolean
+const { trading } = config
+const scale = BigInt(trading.pricePrecisionTicks)
+const tick = scale * 5n / 8n
+if (tick <= 0n || tick >= scale || tick * 8n !== scale * 5n) {
+  throw new Error('Price is off the tick grid')
+}
+const unit = 10n ** BigInt(config.collateral.decimals)
+const lot = BigInt(trading.quantityLotBaseUnits)
+const minimum = BigInt(trading.minimumNotionalBaseUnits)
+const smallerLeg = scale - tick
+const minLots = (minimum * scale + smallerLeg * lot - 1n) / (smallerLeg * lot)
+const targetLots = (10n * unit + lot - 1n) / lot
+const quantity = (targetLots > minLots ? targetLots : minLots) * lot
+const principal = quantity * tick / scale
+```
 
-Builders should preserve the states emitted by Aura, including accepted, open,
-partially filled, matched/provisional, cancel pending, cancelled, settled,
-unwound and funding failed. Do not remove an order from the UI before its
-replacement position, settlement or correction state is available.
+At the selected price the smaller of the two complementary prices is
+`1 - 0.625 = 0.375`. Using that side to size the example conservatively
+covers the principal floor at both limit prices. Round **up** to a whole
+lot, then review the resulting quantity. The matcher still checks each
+actual fill. Fees do not count toward minimum principal.
+
+With launch USDTeth, a share is 1,000,000 base units and a 0.001-share lot
+is 1,000. At 625 of 1,000 ticks with a 1 USDT floor, the example gives
+10,000,000 units (ten shares) and `principal` of 6,250,000 units (6.25 USDT)
+before fees. Read the cost bound from the quote.
+
+## Quote the same terms you will send
+
+Choose four hours for this practice order, within both configured limits.
+At least three hours must remain before the earlier of expiry and the
+settlement deadline (48 hours from creation at launch). A short quote
+lifetime is separate from the order lifetime.
+
+```ts
+const lifetime = 4 * 60 * 60 * 1000
+if (BigInt(lifetime) > BigInt(trading.maximumIntentLifetimeMs) ||
+    BigInt(lifetime) > BigInt(trading.maximumSettlementWindowMs)) {
+  throw new Error('Review supported lifetime')
+}
+const terms = {
+  outcome: 'yes', side: 'buy', orderType: 'gtc_limit',
+  quantityBaseUnits: baseUnits(quantity),
+  limitPriceTick: priceTick(Number(tick)),
+  allowPartialFill: true,
+  expectedBookVersion: snapshot.bookVersion,
+  expiresAt: new Date(Date.now() + lifetime).toISOString(),
+} as const
+
+const quote = await walletAura.markets.quote(marketAddress, terms)
+if (quote.marketId !== marketId || quote.bookVersion !== snapshot.bookVersion ||
+    Date.parse(quote.expiresAt) <= Date.now()) throw new Error('Refresh quote')
+
+const blocking = quote.warnings.filter(w =>
+  w.code !== 'PARTIAL_FILL' && w.code !== 'NO_EXECUTABLE_LIQUIDITY')
+if (blocking.length) throw new Error(blocking.map(w => w.code).join(', '))
+const needed = BigInt(quote.request.costBoundBaseUnits) + 1n
+if (quote.spendable.status !== 'available' ||
+    BigInt(quote.spendable.amountBaseUnits) < needed) {
+  throw new Error('Check wallet spendable balance and holds')
+}
+```
+
+Stop on `BELOW_MIN_NOTIONAL`, unavailable spendability, paused markets and
+other blocking or unfamiliar warnings. This practice limit order allows
+partial fills and can rest without immediate liquidity. Review **all**
+warnings, estimated fills, `unfilledQuantityBaseUnits`, `totalFeeBaseUnits`
+and `requiredCollateralBaseUnits` with the trader. Automatic BUY funding
+requires the cost bound plus one collateral base unit. A quote cannot
+guarantee a fill. Use a seeded crossing order for a fill and a separate
+resting order to practice cancellation if the first fills completely.
+
+## Submit the reviewed order once
+
+On the server verify the approved market, terms and limits against the
+grant. Supply a unique unsigned 64-bit decimal string as `clientOrderId`
+and implement `saveOrder` as a durable write. Pass only the reviewed order
+data across the client boundary. Keep the wallet cookie with the user.
+
+```ts
+const request = {
+  ...terms,
+  marketId: quote.marketId,
+  clientOrderId: baseUnits(clientOrderId),
+  costBoundBaseUnits: quote.request.costBoundBaseUnits,
+  feeCapBps: quote.request.feeCapBps,
+}
+await saveOrder(request)
+if (Date.parse(quote.expiresAt) <= Date.now()) throw new Error('Refresh quote')
+const placed = await tradingAura.orders.place(request)
+```
+
+Store `placed.intentHash` and any receipt. After an ambiguous failure,
+[reconcile and retry](/api-reference/integrator-guide) the saved body under
+the same authorization generation. Never recompute expiry on a retry. If
+accepted with proof pending, track that order while the receipt is repaired.
+
+Supply exactly one of `quantityBaseUnits` and BUY-only `spendBaseUnits`.
+Omit `costBoundBaseUnits` with a spend budget. IOC SELL requires that bound
+as minimum proceeds and omits the limit tick.
+
+## Follow execution and settlement
+
+Start [private streams](/api-reference/realtime) from an account snapshot
+before submission. Compare the order's intent hash with `id` in
+`GET /v1/users/{address}/orders` and `orderId` in account data.
+
+| Observation | How to account for it |
+| --- | --- |
+| `pending` | Quantity can still return. Keep watching even when the book shows none. |
+| `suspended` | The held remainder awaits a deposit. Open quantity is zero. History gives `suspendedTail` in shares and the account gives `suspendedTailQuantityBaseUnits`. |
+| `matchedPending`, `settled`, `unwound` | These history fields are human shares. Count settled shares separately from provisional matches and permanently unwound amounts. Account quantities use base units. |
+| `expired` or `cancelled` | Read `endReason` when present. A permanently short settlement window ends the order and frees the remaining hold. Cancellation is final only when no quantity can return. |
 
 ## Cancellation and dead-man switch
 
-Batch cancellation is non-atomic and returns a result for each target. A fill
-may win the race for one order while another cancellation succeeds. Reusing the
-same idempotency key must return the original result rather than executing a
-second batch.
+For an open remainder, persist a fresh UUID as `cancelId`. The SDK uses
+`POST /v1/orders/cancel-batch` even for this single intent hash.
 
-Market makers can arm a durable dead-man switch. Refresh it only while the
-authenticated control surface is alive. If the heartbeat expires, Aura creates
-exact one-use cancellations through the normal escrow/tombstone path. Aura does
-not keep a reusable pre-signed cancel-all transaction.
+```ts
+const batch = await tradingAura.orders.cancelByIntentHash(placed.intentHash, cancelId)
+if (batch.status === 'pending') {
+  const latest = await tradingAura.orders.cancelBatchStatus(cancelId)
+  console.log(latest.status, latest.items)
+} else {
+  console.log(batch.status, batch.items)
+}
+```
+
+Keep checking pending items. Fills can race a cancellation. A restricted
+selection is checked as a whole before signing, then each accepted target
+has its own result. Filtered pages cover up to 100 newest orders. Use
+[the batch retry rules](/api-reference/integrator-guide) for subsequent pages.
+
+Cancel-all and timer changes require unrestricted cancellation rights. The
+dead-man switch covers the **whole account**. Only with explicit consent,
+arm before placing orders. Persist a new UUID as `armId` for this action.
+
+```ts
+const timer = tradingAura.orders.deadManSwitch
+const armed = await timer.arm({ idempotencyKey: armId, timeoutMs: 60_000 })
+```
+
+Call `timer.refresh(heartbeatId)` with a new saved UUID for each heartbeat
+while the controller is healthy. Check `timer.status()` after interruption.
+Use `timer.disarm(disarmId)` with a fresh UUID for an intentional stop.
+While `cancelling`, reconcile the remaining orders. Expiry cancels open
+remainders and leaves committed fills to settle.
 
 <Warning>
-  In a browser, a dead-man switch heartbeat is tab-only. Tell the user clearly
-  that closing the tab, sleeping the device or losing connectivity will trigger
-  cancellation. Never arm it silently.
+  Tell users that a browser heartbeat stops if the tab closes, the device
+  sleeps or connectivity fails. Never arm the timer silently.
 </Warning>
-
-The public management operations are:
-
-| Operation | Route |
-| --- | --- |
-| Place semantic BUY/SELL request | `POST /v1/orders` |
-| Advanced pre-encoded intent compatibility | `POST /v1/orders/raw` |
-| Submit one canonical unsigned cancel command | `POST /v1/orders/cancel` |
-| Cancel explicit hashes, all, or an owner-scoped filter | `POST /v1/orders/cancel-batch` |
-| Read a batch by idempotency key | `POST /v1/orders/cancel-batch/status` |
-| Arm/refresh/disarm/status | `POST /v1/orders/dead-man-switch/{operation}` |
-
-Filtered cancellation returns at most 100 newest orders. If `selection.truncated`
-is true, continue with `nextBeforeSequence` and a **new** idempotency key. A
-retry of the same page keeps the original key.
 
 ## Advanced raw compatibility gate
 

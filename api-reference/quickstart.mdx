@@ -5,106 +5,140 @@ description: "Read Aura's canonical configuration, markets, immediate book and s
 keywords: ["Aura API quickstart", "prediction market data", "order book API", "settled candles"]
 ---
 
-Public market data requires no credential. Start by reading the deployment
-configuration rather than copying network constants from an example.
+Public market data requires no credential. Start with the
+[local kit settings](/api-reference/introduction). Use the same `baseUrl`
+and `expectedNetwork` throughout. Run the TypeScript snippets in order.
 
 ## 1. Read canonical configuration
 
-```bash
-curl -s https://api.aura.markets/v1/protocol/config
+```ts
+import { baseUnits, createAuraClient, priceTick } from '@aura/builder-sdk'
+
+const aura = createAuraClient({ baseUrl })
+const config = await aura.protocol.config()
+if (config.network.name !== expectedNetwork) throw new Error('Wrong network')
 ```
 
-Important fields include `network`, `contracts`, `collateral`, `trading`,
-`fees`, `marketCreation` and `realtime`. Exact quantities and durations are
-strings with their units in the field name. `realtime.sources` identifies the
-active `main`/`sequencer`/`wallet` cursor components; its retention fields are
-minimum replay guarantees, not a current stream cursor.
+Check the [contract and token IDs](/resources/contracts) against the
+deployment. Read `trading` for sizes and limits, `fees` for pricing and
+`realtime` for topics and replay retention. A snapshot supplies the cursor.
 
 ## 2. List open markets
 
 <CodeGroup>
-```bash cURL
-curl -s "https://api.aura.markets/v1/markets?limit=5&status=open&sort=volume&order=desc"
-```
-
 ```ts TypeScript
-import { createAuraClient } from '@aura/builder-sdk'
-
-const aura = createAuraClient({ baseUrl: 'https://api.aura.markets' })
 const page = await aura.markets.list({
-  limit: 5,
-  status: 'open',
-  sort: 'volume',
-  order: 'desc',
+  limit: 5, status: 'open', sort: 'volume', order: 'desc',
 })
-
 for (const market of page.markets) {
-  console.log(market.marketAddress, market.question, market.lifecycle.tradingStatus)
+  console.log(market.id, market.marketAddress, market.lifecycle.marketId, market.question)
 }
 ```
 
+```bash cURL
+curl -fsS "$AURA_BASE_URL/v1/markets?limit=5&status=open&sort=volume&order=desc"
+```
+
 ```python Python
+import os
 import requests
 
-page = requests.get(
-    "https://api.aura.markets/v1/markets",
+response = requests.get(
+    os.environ["AURA_BASE_URL"].rstrip("/") + "/v1/markets",
     params={"limit": 5, "status": "open", "sort": "volume", "order": "desc"},
-).json()
+    timeout=10,
+)
+response.raise_for_status()
+page = response.json()
 ```
 </CodeGroup>
 
-Follow `pagination.nextCursor`; do not synthesize an offset for fast-changing
-trading data.
+Keep all three identifiers from **one row**. To fetch another page pass
+`pagination.nextCursor` as `cursor` with the same filters.
+
+| Field | Where to use it |
+| --- | --- |
+| `id` (number) | Catalog filters such as `marketIds` on `GET /v1/markets/trades`. Some history rows call this number `marketId`. |
+| `marketAddress` | Alephium address for `/v1/markets/{address}` and its `orderbook`, `quote`, `trades`, `candles` and history routes. Also used by indexed fill events. |
+| `lifecycle.marketId` | 64 lowercase hex characters for the sequencer book, match and correction topics and semantic order body. If null, wait for registration or choose another row. |
 
 ## 3. Read a versioned book snapshot
 
-The realtime snapshot endpoint uses the clearinghouse market ID (64 lowercase
-hex characters):
+Select the seeded market by its `marketAddress` in the list. Set
+`selectedAddress` to that value. Never pad the catalog number to form an ID.
 
-```bash
-curl -s "https://api.aura.markets/v1/realtime/book/${MARKET_ID}/snapshot"
+```ts
+const market = page.markets.find(row => row.marketAddress === selectedAddress)
+if (!market || market.lifecycle.registrationStatus !== 'registered' ||
+    market.lifecycle.tradingStatus !== 'open' || !market.lifecycle.marketId) {
+  throw new Error('Choose a registered, open market on this page')
+}
+const marketAddress = market.marketAddress
+const marketId = market.lifecycle.marketId
+const snapshot = await aura.snapshots.book(marketId)
+if (snapshot.marketId !== marketId || snapshot.tradingStatus !== 'open') {
+  throw new Error('Refresh market and book')
+}
 ```
 
-Keep `bookVersion` and `streamCursor` with the levels. Then subscribe to
-`market:${MARKET_ID}:book` after that cursor. This snapshot-then-replay pattern
-closes the race between the REST request and the stream connection.
+This calls `GET /v1/realtime/book/{marketId}/snapshot`. Save `bookVersion`
+and `streamCursor` with the levels. Subscribe to `market:{marketId}:book`
+after that cursor. See [realtime](/api-reference/realtime) for corrections.
 
 ## 4. Request a point-in-time quote
 
-Quotes use the same matcher, fee and rounding logic as order execution.
+For a public preview, price a YES limit BUY at half the full tick scale.
+Size at least ten shares, rounding the minimum principal up to whole lots.
+This request only reads a quote.
 
 ```ts
-import { baseUnits, priceTick } from '@aura/builder-sdk'
-
+const scale = BigInt(config.trading.pricePrecisionTicks)
+const tick = scale / 2n
+if (tick === 0n || tick * 2n !== scale) throw new Error('No exact midpoint')
+const lot = BigInt(config.trading.quantityLotBaseUnits)
+const minimum = BigInt(config.trading.minimumNotionalBaseUnits)
+const target = 10n * 10n ** BigInt(config.collateral.decimals)
+const required = 2n * minimum
+const lots = ((target > required ? target : required) + lot - 1n) / lot
 const quote = await aura.markets.quote(marketAddress, {
-  outcome: 'yes',
-  side: 'buy',
-  orderType: 'gtc_limit',
-  quantityBaseUnits: baseUnits('1000000000000000000'),
-  limitPriceTick: priceTick(600),
+  outcome: 'yes', side: 'buy', orderType: 'gtc_limit',
+  quantityBaseUnits: baseUnits(lots * lot),
+  limitPriceTick: priceTick(Number(tick)),
+  expectedBookVersion: snapshot.bookVersion,
 })
-
-console.log(quote.bookVersion, quote.estimate.requiredCollateralBaseUnits)
+console.log(quote.marketId, quote.estimate.requiredCollateralBaseUnits, quote.warnings)
 ```
 
-A quote is never a guaranteed fill. Inspect `expiresAt`, `bookVersion`,
-`unfilledQuantityBaseUnits` and every warning before presenting it.
+Check `quote.marketId` against `marketId`. A public quote can warn that
+spendability and self-match exclusion require a wallet. Use the
+[wallet-aware order walkthrough](/api-reference/place-your-first-order)
+before placing anything. A quote never reserves a fill.
 
-## 5. Read honest history
+### Read each field in its own units
+
+| Field | Representation |
+| --- | --- |
+| `limitPriceTick`, REST order book `price`, user order `price` | Integer ticks. Divide by `trading.pricePrecisionTicks` for a probability. At 1,000 ticks, 500 means 0.5. Orders must be strictly inside the scale. |
+| Realtime book `priceTick` and `quantity` | Strings containing integer ticks and share base units respectively. The REST order book's `totalQuantity` is human shares. |
+| `quantityBaseUnits`, collateral amounts and fees in base units | Unsigned integer strings. One share or token is `10 ** collateral.decimals` units. Launch USDTeth has six decimals, so ten shares are 10,000,000 units. The lot is a size increment. |
+| REST `fillPrice` and `fillQuantity` | Decimal probability and human shares as strings. Use exact decimal arithmetic. Do not divide `fillPrice` by the tick scale again. |
+| Instant `fillTimestamp`, user `orderTimestamp` and user vote `timestamp` | Unix milliseconds. Quote `quotedAt` and `expiresAt` are ISO timestamps. |
+
+## 5. Read settled history
 
 ```ts
-const candles = await aura.markets.candles(marketAddress, {
-  interval: '5m',
-  from: new Date(Date.now() - 86_400_000).toISOString(),
-  to: new Date().toISOString(),
-})
-
-const retainedBook = await aura.markets.microstructure(marketAddress)
+const end = Date.now()
+const window = {
+  from: new Date(end - 86_400_000).toISOString(),
+  to: new Date(end).toISOString(),
+}
+const candles = await aura.markets.candles(marketAddress, { ...window, interval: '5m' })
+const retainedBook = await aura.markets.microstructure(marketAddress, window)
 ```
 
-Candles contain settled Clearinghouse fills only. Microstructure is sampled
-retained state; missing intervals remain gaps and are never backfilled from the
-current book.
+Candles aggregate settled Clearinghouse fills. Microstructure is sampled
+book history. Keep gaps in the observations instead of filling them with
+today's book.
 
 <CardGroup cols={2}>
   <Card title="Realtime stream" icon="bolt" href="/api-reference/realtime">
