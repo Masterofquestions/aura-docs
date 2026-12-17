@@ -9,9 +9,17 @@ requires the matching wallet session. Withdrawal quote/build calls also require
 CSRF for cookie sessions and explicitly reject developer keys and restricted
 trading authorizations.
 
+Use the cookie client `walletAura` from [authentication](/api-reference/authentication)
+and the same `expectedNetwork` throughout. Keep withdrawals in the first-party
+wallet flow. The builder's trading grant cannot approve them.
+
 ## Balance and deposit requirements
 
 ```ts
+import { baseUnits } from '@aura/builder-sdk'
+
+const config = await walletAura.protocol.config()
+if (config.network.name !== expectedNetwork) throw new Error('Wrong network')
 const funding = await walletAura.funding.balance()
 const deposit = await walletAura.funding.depositRequirements()
 ```
@@ -39,20 +47,27 @@ After a deposit transaction is submitted, reconcile its transaction ID at
 
 ## Funding history and status
 
-```ts
-const page = await walletAura.funding.operations.list({ limit: 25 })
-const deposits = await walletAura.funding.deposits.list({ limit: 25 })
-const withdrawals = await walletAura.funding.withdrawals.list({ limit: 25 })
+Page each list independently. The service filters deposits and withdrawals
+after reading a custody page, so even an **empty** page can have a
+`page.nextCursor`. Continue until it is null. The filtered lists are views
+of the same operations. Counting them again would double-count movements.
 
-if (page.page.nextCursor) {
-  await walletAura.funding.operations.list({
-    limit: page.page.limit,
-    cursor: page.page.nextCursor,
-  })
+```ts
+async function* history(kind: 'operations' | 'deposits' | 'withdrawals') {
+  let cursor: string | undefined
+  do {
+    const result = await walletAura.funding[kind].list({ limit: 25, cursor })
+    yield* result.items
+    cursor = result.page.nextCursor ?? undefined
+  } while (cursor !== undefined)
+}
+
+for await (const item of history('operations')) {
+  console.log(item.kind, item.state, item.amounts)
 }
 ```
 
-Follow the returned cursor verbatim. `funding.operations.get(txId)` reports the
+`walletAura.funding.operations.get(txId)` reports the
 wallet-custody state for an owned transaction. Generic transaction
 reconciliation additionally exposes owner-filtered `aura.walletCustody` state,
 chain confirmation, script outcome, indexing and reorg recovery. When a wallet
@@ -61,36 +76,86 @@ sanitized sequencer cursor, bounded correlations, and that account's matching
 match/cancellation records. It never exposes another account, an intent or
 cancel signature, or internal custody bytes.
 
+## Trading returns
+
+A return moves idle Clearinghouse collateral back to the owner's wallet.
+Read `GET /v1/funding/returns` separately with the wallet session. Page with
+`limit` and `cursor` using its own `page.nextCursor`. These indexer records are
+confirmed returns. Deduplicate by `id` and reconcile `transactionId`,
+`recipientAddress`, `collateralTokenId` and `amountBaseUnits` against the
+balance change. A return is separate from an external withdrawal.
+
+To request a return, use the **singular** `GET /v1/funding/trading-return`.
+Wait for orders, holds and pending settlements to clear. If `state` is
+`eligible`, review the destination, asset, amount and expiry. On approval,
+send `POST /v1/funding/trading-return` with the session and CSRF header.
+Include only `expectedAmountBaseUnits` (the quoted `amountBaseUnits`) and
+`expectedBalanceRevision` (unchanged). On `409 trading_return_requote`,
+fetch and review a fresh quote. For `queued` or `returning`, wait for
+confirmation and check the plural history before counting the funds.
+
 ## Native withdrawal
 
 <Steps>
-  <Step title="Create an idempotent quote">
+  <Step title="Choose one asset and persist the request">
+    Use a different Alephium asset address as `destinationAddress`. Supply
+    the signed-in wallet's compressed `signerPublicKey` (66 hex characters)
+    and matching `signerKeyType` (`default` or `gl-secp256k1`). Generate and
+    save a UUID as `withdrawalId` before sending anything.
+
+    This example requests one whole collateral token. On launch USDTeth that
+    is 1,000,000 base units. Check `nativeWithdrawal.allowedNow` and the
+    current maximum first.
+
     ```ts
-    const quote = await walletAura.funding.withdrawals.quote({
-      idempotencyKey: createIdempotencyKey(),
+    const withdrawal = {
+      idempotencyKey: withdrawalId,
       network: config.network.name,
-      tokenId: config.collateral.tokenId,
-      amountBaseUnits: baseUnits('1000000000000000000'),
       destinationAddress,
       signerPublicKey,
-      signerKeyType: 'gl-secp256k1',
+      signerKeyType,
+    }
+    const amount = 10n ** BigInt(config.collateral.decimals)
+    if (!funding.nativeWithdrawal.allowedNow ||
+        amount > BigInt(funding.nativeWithdrawal.maximumBaseUnits)) {
+      throw new Error('Review withdrawal limits and blockers')
+    }
+    const quote = await walletAura.funding.withdrawals.quote({
+      ...withdrawal,
+      assetKind: 'collateral',
+      tokenId: config.collateral.tokenId,
+      amountBaseUnits: baseUnits(amount),
     })
     ```
 
-    The quote returns exact spendability and fee assumptions but no unsigned
-    bytes. Reusing the key with different terms conflicts; an expired quote
-    requires a new key.
-  </Step>
-  <Step title="Build the persisted ordered vector">
+    For **ALPH** use this alternative in place of the collateral quote.
+    Omit `tokenId` and use a positive attoALPH amount or `max` for the
+    available maximum after fees. Each distinct request needs its own UUID.
+
     ```ts
-    const build = await walletAura.funding.withdrawals.build({
+    const quote = await walletAura.funding.withdrawals.quote({
+      ...withdrawal,
+      assetKind: 'alph',
+      amountBaseUnits: 'max',
+    })
+    ```
+  </Step>
+  <Step title="Review the quote and build once">
+    Inspect `assetKind`, `amountBaseUnits`, `destinationAddress`,
+    `feeAssumptions` and `expiresAt`. Keep the quote ID and key together.
+    Retry a lost quote reply with exactly the same request. Reusing the key
+    for changed terms conflicts.
+
+    ```ts
+    const buildRequest = {
       quoteId: quote.quoteId,
       idempotencyKey: quote.idempotency.key,
-    })
+    }
+    const build = await walletAura.funding.withdrawals.build(buildRequest)
     ```
 
-    Aura returns the exact transaction vector persisted with the quote. It does
-    not rebuild or reselect UTXOs at this step.
+    The build returns the ordered transactions persisted with the quote.
+    It does not reselect inputs.
   </Step>
   <Step title="Hand the whole vector to the trusted Aura signer">
     Use the first-party wallet helper `submitNativeWithdrawal(build)`. It binds
@@ -105,8 +170,20 @@ cancel signature, or internal custody bytes.
   </Step>
 </Steps>
 
+## Recover an interrupted withdrawal
+
+- **Unused quote expired.** On `funding_quote_expired`, request a new quote
+  with a new key and review it again.
+- **Verified unsigned failure.** If custody proves the entire original
+  operation failed without any signature, send the original `buildRequest`
+  to `POST /v1/funding/withdrawals/resume-build` with the wallet cookie and
+  `x-csrf-token`. This reads the same ordered transactions even after expiry.
+  It does not extend the quote or submit a payment. The trusted signer
+  rechecks the operation and requests fresh approval.
+- **Unknown, signed or already submitted.** Reconcile custody and transaction
+  status first. A missing reply or node rejection does not establish an
+  unsigned failure. Do not start a replacement transfer or change the vector.
+
 <Warning>
-  A developer key and `aura_trade_…` credential are intentionally powerless on
-  withdrawals. Never ask for a raw seed or private key to work around the
-  signer boundary.
+  Never request a raw seed or private key to complete a withdrawal.
 </Warning>
