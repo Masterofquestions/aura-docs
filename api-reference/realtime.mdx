@@ -17,18 +17,23 @@ only one source.
 
 ## Topics
 
-Read the live topic grammar from `GET /v1/protocol/config`. Schema version 2
-currently includes patterns such as:
+Read `realtime.topics` from `GET /v1/protocol/config`. Keep both identifiers
+from the [market list](/api-reference/quickstart). In this table `marketId`
+is the 64-character lowercase `lifecycle.marketId` and `marketAddress` is the
+Alephium contract address. The two `:fills` subscriptions have different jobs.
 
 | Visibility | Topic pattern | Purpose |
 | --- | --- | --- |
-| Public | `market:{marketId}:book` | Immediate versioned book updates |
-| Public | `market:{marketId}:trades` | Trade lifecycle updates |
-| Public | `market:{marketId}:lifecycle` | Trading, resolution and settlement state |
-| Public | `markets:all`, `trades:all`, `book-ticker:all` | Bounded global feeds |
+| Public | `market:{marketId}:book` | Absolute book levels |
+| Public | `market:{marketId}:trades` | Provisional `trade.matched` |
+| Public | `market:{marketId}:fills` | Sequencer corrections, including `trade.unwound` and `trade.settlement_failed` |
+| Public | `market:{marketAddress}:fills` | Indexed `trade.fill_recorded` changes from `main` |
+| Public | `market:{marketId}:lifecycle` | Market state and settlement batches |
+| Public | `markets:all`, `trades:all`, `book-ticker:all` | Global feeds for lifecycle, trades and the ticker |
 | Private | `user:{address}:orders` | The user's order lifecycle |
-| Private | `user:{address}:funding` | Deposit/funding state |
-| Private | `user:{address}:settlements` | Provisional and final settlement state |
+| Private | `user:{address}:fills` | Indexed fill changes involving that user |
+| Private | `user:{address}:funding` | Deposit and funding state |
+| Private | `user:{address}:settlements` | Participant settlement and correction events |
 | Private | `user:{address}:account` | Holds, balances and account-version changes |
 
 Private topics require the matching wallet session. If a developer key is also
@@ -54,34 +59,39 @@ or an SSE `id:` line. Do not poll protocol configuration for a stream head.
 
 ## Use fetch-based SSE
 
-Native `EventSource` cannot attach an `Authorization` or developer-key header.
-The builder SDK uses fetch and keeps credentials out of the URL:
+Start with the [authenticated client](/api-reference/authentication) for the
+wallet `address`. Supply application functions `installSnapshot` to replace
+stored state and `persistAndApply` to commit each change with its cursor.
+Also reconcile paged history when rebuilding a truncated account or fill list.
 
 ```ts
-let account = await aura.account.realtimeSnapshot(address)
+async function resetAccount() {
+  const snapshot = await walletAura.account.realtimeSnapshot(address)
+  await installSnapshot(snapshot)
+  return snapshot.streamCursor
+}
 
-await aura.realtime.subscribe({
-  topics: [`user:${address}:orders`, `user:${address}:account`],
-  cursor: account.streamCursor,
-  onEvent: async (event) => {
-    account = await persistAndApply(account, event)
-  },
-  onReset: async () => {
-    account = await aura.account.realtimeSnapshot(address)
-    return account.streamCursor
-  },
+await walletAura.realtime.subscribe({
+  topics: [
+    `user:${address}:orders`, `user:${address}:account`,
+    `user:${address}:funding`, `user:${address}:settlements`,
+    `user:${address}:fills`,
+  ],
+  cursor: await resetAccount(),
+  onEvent: async event => { await persistAndApply(event) },
+  onReset: resetAccount,
 })
 ```
 
-For public-only command-line inspection:
+To inspect a public book, set `MARKET_ID` and `BOOK_CURSOR` from the same
+book snapshot, then use your [selected origin](/api-reference/introduction).
 
 ```bash
-curl -N \
-  'https://api.aura.markets/v1/realtime/stream?schemaVersion=2&topics=market:MARKET_ID:book'
+curl -N -H "Last-Event-ID: $BOOK_CURSOR" \
+  "$AURA_BASE_URL/v1/realtime/stream?schemaVersion=2&topics=market:$MARKET_ID:book"
 ```
 
-Topic names may be in the query string. Credentials, session tokens and API
-secrets must not be.
+Keep credentials out of the URL.
 
 ## Snapshot, then resume
 
@@ -106,39 +116,80 @@ secrets must not be.
 
 ## Schema version 2 envelope
 
+The SSE `id:` line carries the opaque `rt2` cursor. The JSON `id` is the
+durable event identity for deduplication. Check `source.name`, `type` and
+`streams` for routing. The primary `stream` can be just one membership.
+These JSON excerpts show selected fields from **two separate events**.
+Real envelopes also include identity, source position, timestamps and cursor.
+
+### Public book
+
+On `market:{marketId}:book`, replace the quantity at each supplied
+`(side, priceTick)`. Delete a level on `"0"`. Leave other levels unchanged.
+Applying the same change twice must never double the quantity.
+
 ```json
 {
-  "schemaVersion": 2,
-  "id": "sequencer:generation-1:184392:0",
-  "type": "order.accepted",
-  "occurredAt": "2026-08-10T20:00:00.000Z",
-  "stream": "market:abc123:book",
-  "streams": [
-    { "stream": "market:abc123:book", "sequence": "991" },
-    { "stream": "user:3Cef...:orders", "sequence": "44" }
-  ],
-  "source": {
-    "name": "sequencer",
-    "generation": "generation-1",
-    "sequence": "184392",
-    "ordinal": 0,
-    "hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-  },
-  "cursor": "rt2....",
+  "type": "book.levels_changed",
   "bookVersion": "981",
   "data": {
-    "quantityBaseUnits": "1000000000000000000"
+    "changes": [{ "side": "bid", "priceTick": "625", "quantity": "10000000" }],
+    "bestBid": { "side": "bid", "priceTick": "625", "quantity": "10000000" },
+    "bestAsk": null,
+    "spreadTicks": null
   }
 }
 ```
 
-The SSE `id:` line is the opaque `rt2` source-vector cursor. The JSON `id` is
-the durable event identity used for deduplication. Numeric protocol values in
-`data` are decimal strings, never JSON numbers.
+### Private acceptance
+
+Only the owner's streams, including `user:{address}:orders` and
+`user:{address}:account`, receive this acceptance. Track it by `data.orderId`.
+It says nothing about whether the order is visible on the public book.
+
+```json
+{
+  "type": "order.accepted",
+  "data": {
+    "priceTick": "625",
+    "quantity": "10000000",
+    "quantityOpen": "10000000",
+    "quantityMatchedPending": "0",
+    "quantitySettled": "0"
+  }
+}
+```
+
+Here the tick is a string and the quantities are share base-unit strings.
+Both examples show ten shares at six decimals. Scale with `collateral.decimals`
+on your deployment.
+
+### Follow a match through corrections
+
+1. Record `trade.matched` by `(marketId, matchId)` as provisional. Subscribe
+   to the contract ID's `:fills` as well as `:trades`. Retract unwound volume
+   and reconcile settlement failures. `trades:all` also carries these
+   sequencer events.
+2. Watch `:lifecycle` and `markets:all` for batch changes, including
+   `settlement.reorged`. On the participant's `:settlements` feed use
+   `matches` when present to find affected market and match IDs. Recheck
+   orders and balances before counting a corrected fill as settled.
+3. For indexed fills subscribe with the **market address** or the user's
+   `:fills` topic. Apply `data.operation` (insert, update or delete) by
+   `data.key.id`. This row ID is separate from the sequencer match ID.
+   Reconcile with paged trade history after a reset. Avoid counting the
+   provisional match and its indexed legs as separate trades.
+
+For `trade.fill_recorded`, live and replayed `data.payload` use the same
+15 public fields, including `trader`. There are no separate maker, taker or
+referral fields. Do not wait for another event on attribution alone. Stream
+memberships depend on the subscriber. REST trade responses have their own schema.
 
 ## Private wallet and account events
 
-The wallet source emits only owner-sanitized state. It never includes unsigned
+Check `source.name` before decoding deposits. Sequencer updates identify
+an order and market. The following table is for the `wallet` source, which
+emits only owner-sanitized state. It never includes unsigned
 transactions, signatures, grants, destination secrets, raw failure text, or
 custody bytes.
 
@@ -159,8 +210,11 @@ The main projection emits these authenticated-account corrections:
 | --- | --- |
 | `position.changed` | Insert/update/delete of one YES/NO position with exact shares, cost, payout and lock fields. |
 | `claimable_balance.changed` | Exact collateral base-unit totals for eligible (`claimableWinningsBaseUnits`), submitted/processing (`pendingClaimsBaseUnits`), and confirmed (`confirmedWinningsBaseUnits`) winnings. The three buckets are disjoint; never add a claim to two buckets. |
-| `reward.changed` | Liquidity-maker, referral-fee, or dispute-vote reward state with an explicit kind and unit. |
+| `reward.changed` | For `liquidity_maker`, `amountCollateral` is decimal collateral with no separate unit field. For `referral_fee`, `unit` is `base_units` with `accruedBaseUnits`, `paidBaseUnits` and `outstandingBaseUnits`. |
 | `payout.changed` | Payout queue or liquidity-reward lifecycle, including only sanitized transaction identifiers. |
+
+Treat `dispute_vote` rewards as historical only. The writer is retired.
+For current amounts, use published reward and earnings summaries.
 
 Use `isRealtimeEventType(event, 'claimable_balance.changed')` from the builder
 SDK to narrow `data` to the documented exact payload. Events remain at least
@@ -184,7 +238,7 @@ diverged.
 }
 ```
 
-Do not continue applying events to old state and do not merely adopt
+The cursor strings above are abbreviated. Do not continue applying events to old state and do not merely adopt
 `currentCursor`. Fetch and install a fresh snapshot, then reconnect after that
 snapshot's cursor. Without an `onReset` handler, `@aura/builder-sdk` throws
 instead of silently risking stale state.
