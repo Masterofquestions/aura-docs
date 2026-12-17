@@ -19,8 +19,6 @@ for the builder to sign.
    [console grant](/api-reference/authentication#grant-access-to-one-key).
    A [replacement key](/api-reference/authentication#replace-a-developer-key)
    needs a new grant. Check market, side, outcome, caps and expiry.
-   A freeze revokes grants. After thaw, get a fresh grant and reconcile prior
-   requests before starting new ones.
 3. Use the trader's [embedded wallet](/api-reference/authentication#embedded-wallet)
    client `walletAura` for quotes and private reads.
    Use a **server-side** client for submission. Supply `developerKey` and
@@ -37,6 +35,12 @@ The SDK sends `x-aura-developer-key` and `x-aura-trading-authorization`
 on `POST /v1/orders`. Aura supplies attribution, verifies the grant and
 signs internally. Leave `builderCode` out of the body.
 
+A freeze revokes trading grants. If a freeze refuses a reserved order or
+timer change, retrying that same request returns the stored `403` even after
+thaw. Get a new grant, reconcile outstanding requests and confirm the trader
+still wants the action. Use a new order with a new `clientOrderId` or a new
+timer `idempotencyKey`.
+
 ## Size the order from the network settings
 
 Supply the selected `marketAddress` from the [quickstart](/api-reference/quickstart).
@@ -51,9 +55,6 @@ const marketId = market.lifecycle.marketId
 if (!marketId || market.lifecycle.registrationStatus !== 'registered' ||
     market.lifecycle.tradingStatus !== 'open') throw new Error('Market not ready')
 const snapshot = await walletAura.snapshots.book(marketId)
-if (snapshot.marketId !== marketId || snapshot.tradingStatus !== 'open') {
-  throw new Error('Refresh market and book')
-}
 
 const { trading } = config
 const scale = BigInt(trading.pricePrecisionTicks)
@@ -80,14 +81,62 @@ actual fill. Fees do not count toward minimum principal.
 With launch USDTeth, a share is 1,000,000 base units and a 0.001-share lot
 is 1,000. At 625 of 1,000 ticks with a 1 USDT floor, the example gives
 10,000,000 units (ten shares) and `principal` of 6,250,000 units (6.25 USDT)
-before fees. Read the cost bound from the quote.
+before fees.
+
+## Fees and cost caps
+
+For `fees.feeModel` of `taker_curve`, the maker pays zero. For each taker
+fill, use its `quantityBaseUnits` (`q`) and `executionPriceTick` (`t`).
+Read `P = trading.pricePrecisionTicks`, `R = fees.tradeFeeRate` and
+`D = fees.denominator` from the configuration.
+
+```text
+fee = floor(q × R × t × (P − t) / (D × P × P))
+```
+
+Multiply first, then round down once per fill to a whole collateral base
+unit. Sum the individual fees. An average price can give a different result.
+Compare with `feeBaseUnits` on each estimated fill and
+`quote.estimate.totalFeeBaseUnits` for the total.
+
+For one ten-share taker fill at 625 ticks, the fee is
+`floor(10,000,000 × 800 × 625 × 375 / (10,000 × 1,000²)) = 187,500`
+units (0.1875 USDT). The debit is 6,437,500 units. For this BUY, the cost
+bound at the limit is also 6,437,500. Automatic funding needs one extra
+base unit. Allow **6,437,501** spendable units and that much room in each
+[grant limit](/api-reference/authentication#grant-access-to-one-key) for
+this one order. Recalculate for your kit's precision, size and price.
+
+### Rounding the bound
+
+Use `quote.request.costBoundBaseUnits`. The standard rounding rule for cost caps
+allows for partial fills. For a quantity limit order, take the principal at
+the limit price and add the fee allowance for a BUY or subtract it for a SELL.
+Round the allowance **up** when partial fills are allowed, otherwise down.
+A post-only order has zero fee allowance. Actual fees still round down.
+
+For a resting order of quantity `Q` with bound `B`, each fill of size `q`
+must independently fit its share of the bound. A BUY can pay at most
+`floor(B × q / Q)` including fees. A SELL must receive at least
+`ceil(B × q / Q)` after fees. A market BUY can use savings on earlier fills
+within its total budget.
+
+For example, buying 3.001 shares at 625 ticks gives 1,875,625 principal
+units and a computed fee of 56,268.75. Round the allowance up to 56,269 for
+a bound of **1,931,894**. A three-share fill costs 1,931,250, exactly
+`floor(1,931,894 × 3,000 / 3,001)`. Tighten the bound by one unit and that
+fill can cost only 1,931,249. Aura refuses it without searching for a smaller fill.
+A tighter order may never fill. Check for `COST_BOUND_LIMITED`.
 
 ## Quote the same terms you will send
 
 Choose four hours for this practice order, within both configured limits.
 At least three hours must remain before the earlier of expiry and the
-settlement deadline (48 hours from creation at launch). A short quote
-lifetime is separate from the order lifetime.
+settlement deadline (48 hours from creation at launch).
+
+The **quote** lasts only `trading.quoteLifetimeMs` (2,000 ms by default,
+10,000 ms maximum). Its `expiresAt` differs from the order's. Let the trader
+review a preview at their own pace. Fetch a fresh quote when they confirm.
 
 ```ts
 const lifetime = 4 * 60 * 60 * 1000
@@ -100,57 +149,96 @@ const terms = {
   quantityBaseUnits: baseUnits(quantity),
   limitPriceTick: priceTick(Number(tick)),
   allowPartialFill: true,
-  expectedBookVersion: snapshot.bookVersion,
   expiresAt: new Date(Date.now() + lifetime).toISOString(),
 } as const
 
-const quote = await walletAura.markets.quote(marketAddress, terms)
-if (quote.marketId !== marketId || quote.bookVersion !== snapshot.bookVersion ||
-    Date.parse(quote.expiresAt) <= Date.now()) throw new Error('Refresh quote')
+async function checkedQuote(book: typeof snapshot) {
+  if (book.marketId !== marketId || book.tradingStatus !== 'open') {
+    throw new Error('Refresh market and book')
+  }
+  const quote = await walletAura.markets.quote(marketAddress, {
+    ...terms, expectedBookVersion: book.bookVersion,
+  })
+  if (quote.marketId !== marketId || quote.bookVersion !== book.bookVersion ||
+      !(Date.parse(quote.expiresAt) > Date.now())) throw new Error('Refresh quote')
+  const req = quote.request
+  if (req.outcome !== terms.outcome || req.side !== terms.side ||
+      req.orderType !== terms.orderType || req.allowPartialFill !== terms.allowPartialFill ||
+      req.quantityBaseUnits !== terms.quantityBaseUnits ||
+      req.limitPriceTick !== terms.limitPriceTick) throw new Error('Review changed terms')
 
-const blocking = quote.warnings.filter(w =>
-  w.code !== 'PARTIAL_FILL' && w.code !== 'NO_EXECUTABLE_LIQUIDITY')
-if (blocking.length) throw new Error(blocking.map(w => w.code).join(', '))
-const needed = BigInt(quote.request.costBoundBaseUnits) + 1n
-if (quote.spendable.status !== 'available' ||
-    BigInt(quote.spendable.amountBaseUnits) < needed) {
-  throw new Error('Check wallet spendable balance and holds')
+  const blocking = quote.warnings.filter(w =>
+    w.code !== 'PARTIAL_FILL' && w.code !== 'NO_EXECUTABLE_LIQUIDITY')
+  if (blocking.length) throw new Error(blocking.map(w => w.code).join(', '))
+  const needed = BigInt(req.costBoundBaseUnits) + 1n
+  if (quote.spendable.status !== 'available' ||
+      BigInt(quote.spendable.amountBaseUnits) < needed) {
+    throw new Error('Check wallet spendable balance and holds')
+  }
+  return quote
 }
+
+const preview = await checkedQuote(snapshot)
 ```
 
-Stop on `BELOW_MIN_NOTIONAL`, unavailable spendability, paused markets and
-other blocking or unfamiliar warnings. This practice limit order allows
-partial fills and can rest without immediate liquidity. Review **all**
-warnings, estimated fills, `unfilledQuantityBaseUnits`, `totalFeeBaseUnits`
-and `requiredCollateralBaseUnits` with the trader. Automatic BUY funding
-requires the cost bound plus one collateral base unit. A quote cannot
-guarantee a fill. Use a seeded crossing order for a fill and a separate
-resting order to practice cancellation if the first fills completely.
+Implement `review` as an explicit trader confirmation. Show the market,
+quantity, price limit, order expiry, maximum cost, fee cap and **all**
+warnings. Include `estimate.fills`, `unfilledQuantityBaseUnits`,
+`totalFeeBaseUnits` and `requiredCollateralBaseUnits` from the estimate.
+A quote never guarantees execution. This order allows a partial fill or a
+resting remainder. Stop on blocking warnings such as `BELOW_MIN_NOTIONAL`.
 
 ## Submit the reviewed order once
 
-On the server verify the approved market, terms and limits against the
-grant. Supply a unique unsigned 64-bit decimal string as `clientOrderId`
-and implement `saveOrder` as a durable write. Pass only the reviewed order
-data across the client boundary. Keep the wallet cookie with the user.
+Have the trader approve refreshed estimates **within those limits**. Keep
+the original order expiry. Ask again if the refreshed quote changes the
+terms, exceeds either cap or introduces a warning. The trader's browser
+performs the review and refresh with `walletAura`.
 
 ```ts
+const approved = { ...preview.request }
+if (!(await review(terms, preview))) throw new Error('Order declined')
+const quote = await checkedQuote(await walletAura.snapshots.book(marketId))
+if (BigInt(quote.request.costBoundBaseUnits) > BigInt(approved.costBoundBaseUnits) ||
+    quote.request.feeCapBps > approved.feeCapBps ||
+    quote.warnings.some(w => !preview.warnings.some(old => old.code === w.code))) {
+  throw new Error('Review the new quote')
+}
+
+// On the server, verify the approved terms, grant and quote before saving.
 const request = {
   ...terms,
+  expectedBookVersion: quote.bookVersion,
   marketId: quote.marketId,
   clientOrderId: baseUnits(clientOrderId),
   costBoundBaseUnits: quote.request.costBoundBaseUnits,
   feeCapBps: quote.request.feeCapBps,
 }
 await saveOrder(request)
-if (Date.parse(quote.expiresAt) <= Date.now()) throw new Error('Refresh quote')
+if (!(Date.parse(quote.expiresAt) > Date.now())) throw new Error('Refresh quote')
 const placed = await tradingAura.orders.place(request)
 ```
 
-Store `placed.intentHash` and any receipt. After an ambiguous failure,
-[reconcile and retry](/api-reference/integrator-guide) the saved body under
-the same authorization generation. Never recompute expiry on a retry. If
-accepted with proof pending, track that order while the receipt is repaired.
+Send only the reviewed data to the server. Keep the cookie in the browser.
+Verify the market, terms and limits against the trader's approval and grant
+on the server. Supply a unique unsigned 64-bit decimal `clientOrderId`.
+Implement `saveOrder` as a durable write of the unsent request.
+
+- **Expired before sending or stale book during quoting.** Do not send the
+  stale request. Fetch a fresh snapshot and rerun `checkedQuote` and the
+  approval checks. If you saved an unsent request, retire it before saving
+  the fresh one. If the order itself is too close to expiry, start a new review.
+- **Sent but the outcome is uncertain.** [Reconcile and retry](/api-reference/integrator-guide)
+  the saved body under the same authorization generation. Never recompute
+  expiry or substitute a new quote on that retry.
+- **Accepted.** Save `placed.intentHash` and any receipt. With
+  `receiptPending: true` this BUY cannot be funded without the signed receipt
+  and will lapse at its funding deadline. Check its status and place a new
+  order only after confirming the original has lapsed. A successful cancellation
+  with `receiptPending: true` already took effect. Do not repeat it.
+
+Use a seeded crossing order to observe a fill and a separate resting order
+to practice cancellation if the first fills completely.
 
 Supply exactly one of `quantityBaseUnits` and BUY-only `spendBaseUnits`.
 Omit `costBoundBaseUnits` with a spend budget. IOC SELL requires that bound
@@ -166,7 +254,7 @@ data. The default open-order filter can omit a completed order.
 
 | Observation | How to account for it |
 | --- | --- |
-| `pending` | Quantity can still return. Keep watching even when the book shows none. |
+| `pending` | While matching is paused, a new order can be waiting for its first turn. It keeps its place and hold but stays off the public book. After a match, this status can also mean quantity could return if the other side fails to fund. Keep watching the order and its holds. |
 | `suspended` | The held remainder awaits a deposit. Open quantity is zero. History gives `suspendedTail` in shares and the account gives `suspendedTailQuantityBaseUnits`. |
 | `matchedPending`, `settled`, `unwound` | These history fields are human shares. Count settled shares separately from provisional matches and permanently unwound amounts. Account quantities use base units. |
 | `expired` or `cancelled` | Read `endReason` when present. A permanently short settlement window ends the order and frees the remaining hold. Cancellation is final only when no quantity can return. |
@@ -192,8 +280,10 @@ has its own result. Filtered pages cover up to 100 newest orders. Use
 [the batch retry rules](/api-reference/integrator-guide) for subsequent pages.
 
 Cancel-all and timer changes require unrestricted cancellation rights. The
-dead-man switch covers the **whole account**. Only with explicit consent,
-arm before placing orders. Persist a new UUID as `armId` for this action.
+dead-man switch covers the **whole account**. The single-market practice
+grant cannot arm it. For this separate exercise, get explicit consent and
+use a grant with Cancel, all markets, both sides and both outcomes. Arm
+before placing orders. Persist a new UUID as `armId` for this action.
 
 ```ts
 const timer = tradingAura.orders.deadManSwitch

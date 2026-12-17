@@ -94,19 +94,24 @@ that operation. A header alone cannot recover an order, batch or timer.
 
 | Operation | Identity and recovery |
 | --- | --- |
-| `POST /v1/orders` | The normalized body is scoped to the trading authorization and its generation. Reuse the exact `clientOrderId`, `expiresAt`, market, side, outcome, quantity or budget, price, limits and book version. Changing even the expiry creates a different request. Reconcile before changing terms or grants. |
+| `POST /v1/orders` | The normalized body is scoped to the trading authorization and its generation. Reuse the exact `clientOrderId`, `expiresAt`, market, side, outcome, quantity or budget, price, limits and book version. Changing even the expiry creates a different request. Reconcile before changing terms or grants. A freeze refusal (`403`) stored after reservation remains final for that request after thaw. Get a new grant and start a new order only after reconciling. |
 | `POST /v1/orders/cancel` | Keep the exact unsigned command and its kind. Reconcile the target order before issuing another command. |
 | `POST /v1/orders/cancel-batch` | Persist `idempotencyKey` **in JSON** with the selection. Send that key in JSON to `POST /v1/orders/cancel-batch/status`. Retry the same page unchanged after a temporary failure. Advance with `beforeSequence` from `selection.nextBeforeSequence` and a fresh key only when `selection.truncated` is true. |
-| Dead-man switch | Arm with `idempotencyKey` and `timeoutMs` in JSON. Refresh and disarm each take a new `idempotencyKey` in JSON. Retry the same action with the same key. Check `POST /v1/orders/dead-man-switch/status` with `{}`. A new heartbeat is a new action. |
+| Dead-man switch | Arm with `idempotencyKey` and `timeoutMs` in JSON. Refresh and disarm each take a new `idempotencyKey` in JSON. Retry the same action with the same key. Check `POST /v1/orders/dead-man-switch/status` with `{}`. A stored freeze refusal (`403`) replays for the same key after thaw. With a new grant, check timer status and use a fresh `idempotencyKey` for a newly approved action. |
 | Developer key creation or rotation | Save the `idempotency-key` header. After a lost reply retry unchanged. On `idempotency_secret_unrecoverable`, list the keys and identify the committed key. If needed, [replace it](/api-reference/authentication#replace-a-developer-key) with a fresh operation UUID. Each trader must grant access to the new key ID. |
 | Webhook creation or rotation | Keep the `idempotency-key` header. An [exact retry](/api-reference/webhooks) can recover the original generation and signing secret for up to 24 hours. |
 | Native withdrawal | Keep the JSON `idempotencyKey` and quote ID. Follow the [withdrawal recovery rules](/api-reference/funding) before creating a replacement. |
 
 An exact order retry returns the original response. For the current state,
 page through `GET /v1/users/{address}/orders?status=all` with the owner's
-session and match `id` to the intent hash. An accepted order or cancellation
-counts even while its receipt is being repaired. If acceptance is unclear,
-reconcile private orders and account state before taking more action.
+session and match `id` to the intent hash. If acceptance is unclear, reconcile
+private orders and account state before taking more action.
+
+With `receiptPending: true` the venue accepted the request without returning
+its signed receipt. A BUY cannot be funded without that receipt and will
+lapse at its funding deadline. Check status and place it again only once
+it has lapsed. A successful cancellation or successful batch item with this
+flag already took effect. Do not submit it again.
 
 For `503 payout_in_progress` check `error.details.cancelQueued`. If true,
 the wallet will retry that cancellation. Treat the order as live until
