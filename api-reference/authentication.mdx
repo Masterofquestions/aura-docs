@@ -211,11 +211,14 @@ builder credential supplied by the integration.
 
 ## Restricted trading authority
 
-API trading uses a separate, user-created authorization held by Aura's enclave.
-It is narrowly limited by account, environment, market/outcome permissions,
-BUY/SELL caps, expiry and builder attribution. The API signs and submits an
-authorized intent internally; intent signatures and cancel signatures are not
-returned to the builder.
+The embedded wallet's signing key stays in the enclave. Aura's wallet service
+creates and checks the bot's separate trading secret. You trust that service
+with the secret, including during recovery. It can read the stored approval
+result containing the secret for up to 24 hours.
+
+The user limits the grant by account, environment, market, outcome, BUY/SELL
+caps, expiry and builder attribution. Aura signs and submits authorized
+intents internally. The builder never receives intent or cancel signatures.
 
 Users can inspect, rotate and revoke their trading authorizations. Revoking
 a grant ends its trading power. For changes to the builder's credential,
@@ -232,11 +235,11 @@ The builder API and `@aura/builder-sdk` cannot mint or broaden an authorization.
 Do not call wallet-svc or enclave internal routes.
 
 The first-party console keeps the same idempotency key when a create or rotation
-has an ambiguous transport failure. The service cannot return a lost
-secret on retry. Check the result first. If the write committed but
-the response was lost, the console reloads the resulting authorization ID
-and generation. The user must then rotate the grant with a fresh idempotency key or
-revoke it. Reusing an idempotency key
+has an ambiguous transport failure. Retrying the write cannot reveal a lost
+secret. First check for the saved approval result in the original tab.
+If the write committed but the secret cannot be recovered, the console
+reloads the authorization ID and generation. Rotate the grant with a fresh
+idempotency key or revoke it. Reusing an idempotency key
 with different terms is a conflict. These recovery operations remain inside the
 passkey/action-bound console; there is no builder API route for them.
 
@@ -271,9 +274,15 @@ BUY may finish funding. Browser heartbeats can stop, so check any armed
 [timer](/api-reference/place-your-first-order#cancellation-and-dead-man-switch).
 
 Cookie-authenticated logout and revocation are writes and require the current
-`x-csrf-token`. Bearer callers are CSRF-exempt. `POST /v1/auth/logout` revokes
-the exact presented session (so copied tokens stop working), clears browser
-cookies, and still returns `204` when no active session is present.
+`x-csrf-token`. Bearer callers are CSRF-exempt. For `POST /v1/auth/logout`,
+distinguish these outcomes:
+
+- With no credential, Aura clears browser cookies and returns `204`.
+- With a revocable session, Aura revokes that exact session, clears cookies
+  and returns `204`. Copies of the session token stop working.
+- A stale session generation can return `401`. Aura clears cookies, but
+  durable revocation is unconfirmed. Do not report a confirmed logout
+  based on cookie removal alone.
 
 ## Session endpoints
 
