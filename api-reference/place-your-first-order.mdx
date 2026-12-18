@@ -336,7 +336,10 @@ quantityBaseUnits = openQuantityBaseUnits + suspendedTailQuantityBaseUnits
 Expired untraded shares count as cancelled. Only permanent match losses
 on this leg count as unwound. Shares that can return are already in
 matched pending. Read `canReturn` for that possibility and `fundingState`
-for the deposit. Use actual holds for reserved money, including rounding.
+for the deposit. A BUY awaiting confirmation can show `pending` while a
+SELL starts `final`. Preserve `unfunded` if reported. Late evidence of a
+deposit does not turn a failed order back into a live one. Use actual
+holds for reserved money, including rounding.
 A later fill can wait behind an earlier one on the same order, even after
 a taker becomes a maker. The later fill can miss its own deadline.
 
@@ -361,7 +364,10 @@ that filter.
 A positive `cancellableQuantityBaseUnits` identifies a possible target
 before authority checks. A waiting first turn or held remainder can be
 cancelled directly or by filtered selection, even with zero displayed open
-shares. For the single-order example, persist a fresh UUID as `cancelId`. The SDK uses
+shares. A venue barrier such as an expired timer can block matching,
+restoration and further cancellation before the reserve is released.
+
+For the single-order example, persist a fresh UUID as `cancelId`. The SDK uses
 `POST /v1/orders/cancel-batch` even for this single intent hash.
 
 ```ts

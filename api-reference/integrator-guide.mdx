@@ -37,9 +37,14 @@ batch limits or intent lifetimes. Configuration changes carry an ETag and a
 
 Use a fresh executable book snapshot for quoting and trading. A live level
 can be stale during a backlog or while a cancel-all refresh reaches each
-market. A hidden order may still prevent a crossing limit order. Refresh
-and requote after a temporary refusal. Use the separate time-qualified
-view only for the pricing or rewards purpose the endpoint describes.
+market. Use the separate time-qualified view only for pricing or rewards.
+
+A post-only order cannot take available liquidity. A payout can hide a
+resting order and temporarily prevent either kind of limit order from
+crossing it. An order awaiting cutoff processing can also block post-only
+entry. An expired timer alone permits a post-only cross only when the
+expired generation can no longer be changed. After a temporary refusal,
+reload the snapshot and request a fresh quote.
 
 ## Quote before acting
 

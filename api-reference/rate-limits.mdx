@@ -39,7 +39,9 @@ SSE connections are limited per IP, session and developer key. Reconnecting
 aggressively after a deploy or network outage can consume the connection and
 request budgets at once.
 
-- Keep one multiplexed stream for several topics when practical.
+- Reuse a stream for several topics. Request up to 20 topics with a
+  wallet session. Without one, the anonymous limit is 8 public topics,
+  even when you send a developer key.
 - Resume the same topics with `Last-Event-ID` from durable state.
 - Use exponential backoff with jitter.
 - On `slow_consumer`, reduce callback latency before reconnecting.
