@@ -62,7 +62,10 @@ or an SSE `id:` line. Do not poll protocol configuration for a stream head.
 Start with the [authenticated client](/api-reference/authentication) for the
 wallet `address`. Supply application functions `installSnapshot` to replace
 stored state and `persistAndApply` to commit each change with its cursor.
-Also reconcile paged history when rebuilding a truncated account or fill list.
+This example assumes a single account and coverage of the requested topics.
+Have `installSnapshot` finish the [account download](/api-reference/integrator-guide#download-a-complete-account)
+and reconcile changes before returning. Include the history needed for each
+view. If the snapshot does not cover a topic, rebuild that view separately.
 
 ```ts
 async function resetAccount() {
@@ -104,9 +107,10 @@ Keep credentials out of the URL.
     Keep its `bookVersion` or `accountVersion` and `streamCursor` with the state.
   </Step>
   <Step title="Connect after the snapshot cursor">
-    Send the cursor in the `Last-Event-ID` request header. The durable journal
-    replays events committed during the snapshot request, so there is no
-    subscribe gap.
+    Send the cursor in `Last-Event-ID` for the same identity and topics.
+    Replay covers retained changes after that position. If paging a large
+    snapshot, start a durable inbox during the download and wait for a
+    complete baseline before applying buffered events.
   </Step>
   <Step title="Apply, then checkpoint">
     Apply and persist an event before advancing its resume cursor. Delivery is
@@ -152,10 +156,14 @@ It says nothing about whether the order is visible on the public book.
   "type": "order.accepted",
   "data": {
     "priceTick": "625",
-    "quantity": "10000000",
-    "quantityOpen": "10000000",
-    "quantityMatchedPending": "0",
-    "quantitySettled": "0"
+    "status": "open",
+    "quantityBaseUnits": "10000000",
+    "openQuantityBaseUnits": "10000000",
+    "suspendedTailQuantityBaseUnits": "0",
+    "matchedPendingQuantityBaseUnits": "0",
+    "settledQuantityBaseUnits": "0",
+    "cancelledQuantityBaseUnits": "0",
+    "unwoundQuantityBaseUnits": "0"
   }
 }
 ```
@@ -164,21 +172,32 @@ Here the tick is a string and the quantities are share base-unit strings.
 Both examples show ten shares at six decimals. Scale with `collateral.decimals`
 on your deployment.
 
+Use the same [order fields](/api-reference/place-your-first-order#follow-execution-and-settlement)
+across private events and reads. Acceptances can start `open` or `pending`.
+If an update lacks the resulting revision or counts, reread the affected
+record. A full match stays pending through settlement. Only `order.filled`
+means every share settled. Read `reason` on `order.expired` or
+`order.cancelled` and recheck remaining obligations.
+
 ### Follow a match through corrections
 
-1. Record `trade.matched` by `(marketId, matchId)` as provisional. Subscribe
-   to the contract ID's `:fills` as well as `:trades`. Retract unwound volume
-   and reconcile settlement failures. `trades:all` also carries these
-   sequencer events.
-2. Watch `:lifecycle` and `markets:all` for batch changes, including
-   `settlement.reorged`. On the participant's `:settlements` feed use
-   `matches` when present to find affected market and match IDs. Recheck
-   orders and balances before counting a corrected fill as settled.
-3. For indexed fills subscribe with the **market address** or the user's
-   `:fills` topic. Apply `data.operation` (insert, update or delete) by
-   `data.key.id`. This row ID is separate from the sequencer match ID.
-   Reconcile with paged trade history after a reset. Avoid counting the
-   provisional match and its indexed legs as separate trades.
+1. Save `trade.matched` as provisional by venue, source lineage and
+   `matchId`. Subscribe to the contract ID's `:fills` as well as `:trades`.
+   `trades:all` also carries these sequencer events.
+2. Save `trade.unwound` and `trade.settlement_failed` even if they arrive
+   **before** the match. Remove provisional volume once. Keep the correction
+   so a duplicate or older match cannot add it back. Compare positions
+   only within one source generation. Reconcile incomparable updates from
+   history. A reversal reason can identify the trade that caused it.
+3. Watch `:lifecycle` and `markets:all` for batch changes. A failed or
+   reorganized batch can be retried. Check the individual matches, including
+   skips. On the owner's `:settlements` feed, a leg's `settlement.failed`
+   can report restoration in `disposition` and `statusAfter`. Deduplicate
+   private effects by `fillId` and revision. A rematch has a new identity.
+4. For indexed fills use the **market address** or the user's `:fills` topic.
+   Apply `data.operation` (insert, update or delete) by `data.key.id`.
+   This is a row ID. Keep provisional and indexed trades separate until
+   linked by authoritative evidence. Never join on price, size or time.
 
 For `trade.fill_recorded`, live and replayed `data.payload` use the same
 15 public fields, including `trader`. There are no separate maker, taker or
@@ -238,10 +257,31 @@ diverged.
 }
 ```
 
-The cursor strings above are abbreviated. Do not continue applying events to old state and do not merely adopt
-`currentCursor`. Fetch and install a fresh snapshot, then reconnect after that
-snapshot's cursor. Without an `onReset` handler, `@aura/builder-sdk` throws
-instead of silently risking stale state.
+The example abbreviates both cursors. A `replay.reset` can discard replay
+for the **whole connection**, even when `sources` names just one source.
+Never jump to `currentCursor`. Without an `onReset` handler the SDK throws.
+
+1. Stop applying old events. Discard late callbacks and pages from the
+   interrupted download. Start a fresh durable inbox for recovery.
+2. Rebuild private state from a complete account snapshot and its changes.
+   Fetch a new snapshot for each book. Reconcile indexed rows from history.
+   Mark gaps in provisional trades as unknown. Account history alone cannot
+   recover all public matches.
+3. Bridge each baseline to live delivery using its covered cursor and
+   object revisions. Never combine different cursors by taking the largest
+   position. Repeat recovery if another reset occurs.
+
+### Delays and individual views
+
+An undecided market can wait up to 10 seconds before its topic is set
+aside so others can continue. On `aura-market-reset` reload the named
+market from a snapshot. Likewise, if a single view was skipped, reload
+the affected view when instructed.
+
+On `aura-delayed` show that updates are delayed. The notice does not
+advance the cursor. A delayed private read can hold up to 1,000 events
+per connection to preserve order. Reload when it recovers. On overflow
+perform full recovery.
 
 ## Stream errors and reconnect
 
@@ -250,7 +290,7 @@ last safe cursor. Handle the complete code set:
 
 | Code | Required response |
 | --- | --- |
-| `slow_consumer` | Reduce synchronous callback work, then resume after `lastCursor`. |
+| `slow_consumer` | Reduce callback work, then resume from the last durably applied cursor. |
 | `replay_unavailable` | Keep the last durable snapshot/cursor and retry with bounded backoff. |
 | `session_expired`, `session_revoked` | Obtain a new wallet session before reconnecting a private stream. |
 | `session_revalidation_unavailable` | Keep private state frozen and retry only after session validation recovers. |
@@ -275,14 +315,20 @@ uses bounded backoff.
 - Expect duplicates across reconnects and deployments.
 
 The service also enforces per-IP, per-session and per-developer-key connection
-limits. A `429` includes rate-limit headers; do not reconnect in a tight loop.
+limits. A connection closed during catch-up can still occupy its slot until
+the old work stops. If the replacement gets `429`, honor `Retry-After` and
+retry with jitter. Wallet events can lag by 30 seconds under load.
 
 ## Book and settlement correctness
 
 While the sequencer works through a settlement backlog, the live stream can
 still show an old price level that no longer qualifies for a fill. Fetch a
 fresh `/v1/realtime/book/{marketId}/snapshot` before acting on a price.
-Use its `bookVersion` for a new quote. The separate aged book used for
+A cancel-all cutoff applies to matching and new reads immediately, but
+cached levels refresh separately for each market. While the book refreshes,
+stop quoting against it. Use the new `bookVersion` for a fresh quote.
+A market in the `closing` stage no longer accepts trading. Check releases
+separately from the market status. The separate aged book used for
 pricing and rewards serves a different purpose.
 
 A match can be provisional before funding and Clearinghouse settlement. Handle

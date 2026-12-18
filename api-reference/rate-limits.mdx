@@ -7,6 +7,13 @@ Aura applies independent abuse controls by IP, wallet session and developer
 key. The effective limit is the tightest applicable bucket; adding a developer
 key does not remove IP controls.
 
+For live data such as a book snapshot, a key without a session spends
+only its per-key route allowance. A signed-in request also counts against
+the person's general allowance. For ordinary requests with both a key and
+session, the key's allowance applies. Free proposal review has separate
+limits. A confirmed provider failure restores the wallet's daily review
+allowance. Capacity already used and moderation rejections still count.
+
 Developer keys carry explicit `readRequestsPerMinute`,
 `writeRequestsPerMinute` and `maxStreamConnections` values. Read them from the
 key record rather than assuming a universal premium tier.
@@ -33,11 +40,13 @@ aggressively after a deploy or network outage can consume the connection and
 request budgets at once.
 
 - Keep one multiplexed stream for several topics when practical.
-- Resume with `Last-Event-ID`; do not poll while reconnecting.
+- Resume the same topics with `Last-Event-ID` from durable state.
 - Use exponential backoff with jitter.
 - On `slow_consumer`, reduce callback latency before reconnecting.
-- On an explicit reset, fetch one fresh snapshot rather than replaying a large
-  set of ad hoc reads.
+- A connection closed during catch-up counts until its work stops. Allow
+  for a short refusal before reconnecting.
+- After a replay reset, [recover every view](/api-reference/realtime#reset-means-replace-state)
+  from a new snapshot and the relevant history.
 
 ## Efficient integrations
 

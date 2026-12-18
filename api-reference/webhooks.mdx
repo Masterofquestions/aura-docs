@@ -104,9 +104,12 @@ minutes by default and uses Web Crypto verification.
 
 ## Idempotent consumption
 
-Put `x-aura-webhook-id` in a table with a unique constraint in the same
-transaction as your state change. If the ID was already consumed, return a 2xx
-response without repeating the side effect.
+Store the endpoint ID and `x-aura-webhook-id` together under a unique
+constraint in the same transaction as your state change. Return success
+for a valid duplicate. Manual replay keeps the original delivery identity.
+Across HTTP, streams and webhooks, deduplicate financial effects separately
+by owner leg and revision or ledger entry ID. A webhook never advances
+a stream cursor.
 
 An attempt has 10 seconds total, including DNS lookup. A lookup timeout
 counts as a failure. An interrupted send can repeat with the same attempt
@@ -143,7 +146,8 @@ For a paused endpoint, check `pauseReason`. For a disabled endpoint, use
 
 A delivery can disable the endpoint after 12 failed attempts. Separately,
 12 consecutive faults in stored topics or position can disable scanning.
-An outage of a source does not count against that second limit. For
+An outage of a source does not count against that second limit. Aura
+retries an isolated subscription failure after ten minutes. For
 `409 webhook_busy` or a temporary `503`, honor the retry hint.
 
 ### Reconcile across a new verification
@@ -159,7 +163,8 @@ position of each source. This also matters after rotation.
    refresh the book snapshot, lifecycle and paged trade history. For private
    topics refresh the account, orders, fills, [funding history and returns](/api-reference/funding).
    Check all subscribed sources. If history is incomplete, flag the gap.
-3. Apply buffered changes, deduplicate overlaps and save the new state.
+3. Apply buffered changes in source order, deduplicate overlaps and save the
+   new state. Keep [corrections that arrive first](/api-reference/realtime#follow-a-match-through-corrections).
    Resume does not retry dead deliveries. Once active, use
    `aura.webhooks.replayDelivery(id, deliveryId)` for a selected stored event.
    Manual replay cannot recover events that were never queued or replay a

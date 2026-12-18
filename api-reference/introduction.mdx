@@ -110,8 +110,9 @@ for market in response.json()["markets"]:
   resolution, settlement and claimability instead of relying on one ambiguous
   `active` flag.
 - **Durable realtime.** Fetch-based SSE uses schema version 2, source-vector
-  cursors and explicit reset frames. REST snapshots carry the cursor needed for
-  race-free resume.
+  cursors and explicit reset frames. Resume covered streams from the snapshot
+  cursor. [Rebuild each view](/api-reference/realtime#reset-means-replace-state)
+  if replay is unavailable because history has expired.
 - **Private authority.** Account and private realtime reads require the matching
   wallet session. Trading writes require a separate user-created restricted
   authorization plus the scoped developer key; the write does not receive an
