@@ -89,7 +89,8 @@ after that cursor. See [realtime](/api-reference/realtime) for corrections.
 
 For a public preview, price a YES limit BUY at half the full tick scale.
 Size at least ten shares, rounding the minimum principal up to whole lots.
-This request only reads a quote.
+Use a 24-hour order expiry so the quote checks the intended settlement
+window. This request only reads a quote.
 
 ```ts
 const scale = BigInt(config.trading.pricePrecisionTicks)
@@ -100,7 +101,14 @@ const minimum = BigInt(config.trading.minimumNotionalBaseUnits)
 const target = 10n * 10n ** BigInt(config.collateral.decimals)
 const required = 2n * minimum
 const lots = ((target > required ? target : required) + lot - 1n) / lot
+const lifetime = 24 * 60 * 60 * 1000
+if (BigInt(lifetime) > BigInt(config.trading.maximumIntentLifetimeMs) ||
+    BigInt(lifetime) > BigInt(config.trading.maximumSettlementWindowMs)) {
+  throw new Error('Review supported lifetime')
+}
+const timing = { expiresAt: new Date(Date.now() + lifetime).toISOString() }
 const quote = await aura.markets.quote(marketAddress, {
+  ...timing,
   outcome: 'yes', side: 'buy', orderType: 'gtc_limit',
   quantityBaseUnits: baseUnits(lots * lot),
   limitPriceTick: priceTick(Number(tick)),
@@ -118,15 +126,17 @@ before placing anything. A quote never reserves a fill.
 
 | Field | Representation |
 | --- | --- |
-| `limitPriceTick`, REST order book `price`, user order `price` | Integer ticks. Divide by `trading.pricePrecisionTicks` for a probability. At 1,000 ticks, 500 means 0.5. Orders must be strictly inside the scale. |
+| `limitPriceTick`, REST order book `price`, owner order `priceTick` | Integer ticks. Divide by `trading.pricePrecisionTicks` for a probability. At 1,000 ticks, 500 means 0.5. Orders must be strictly inside the scale. |
 | Realtime book `priceTick` and `quantity` | Strings containing integer ticks and share base units respectively. The REST order book's `totalQuantity` is human shares. |
 | `quantityBaseUnits`, collateral amounts and fees in base units | Unsigned integer strings. One share or token is `10 ** collateral.decimals` units. Launch USDTeth has six decimals, so ten shares are 10,000,000 units. The lot is a size increment. |
 | REST `fillPrice` and `fillQuantity` | Decimal probability and human shares as strings. Use exact decimal arithmetic. Do not divide `fillPrice` by the tick scale again. |
-| Instant `fillTimestamp`, user `orderTimestamp` and user vote `timestamp` | Unix milliseconds. Quote `quotedAt` and `expiresAt` are ISO timestamps. |
+| Instant `fillTimestamp` and user vote `timestamp` | Unix milliseconds. |
+| Owner `createdAtMs`, `expiryMs` and `settlementDeadlineMs` | Unix milliseconds as decimal strings. Quote `quotedAt` and `expiresAt` are ISO timestamps. The response expiry is the short life of the quote. |
 
 ## 5. Read settled history
 
-Both endpoints use a default and maximum page size of 200 at launch.
+Both endpoints default to 200 rows. Larger requests are refused. This
+maximum applies to each page, with no limit of 200 on the full download.
 A full day can have 288 five-minute candles and 1,440 one-minute book
 samples. Keep the same time window and follow
 each endpoint's own `pagination.nextCursor` until it is `null`.

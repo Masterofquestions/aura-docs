@@ -26,12 +26,32 @@ signatures or raw signed payloads in logs or support messages.
 | --- | --- | --- |
 | `400` | Invalid syntax, field, cursor or unsupported combination | Fix the request; do not retry unchanged |
 | `401` | Missing, expired or invalid credential | Reauthenticate/rotate; never move the credential to a query string |
-| `403` | Credential is valid but lacks scope or user ownership | Ask for the correct user authority or reduce the operation |
+| `403` | Scope, ownership or freeze refusal | Check the reason. A stored freeze refusal survives thaw |
 | `404` | Resource is not visible or does not exist | Stop or refresh discovery state |
 | `409` | Stale version, lifecycle conflict or idempotency conflict | Reconcile current state before deciding whether to retry |
 | `429` | Rate or connection limit | Honor `Retry-After` and add jitter |
-| `500` | Unexpected Aura failure | Retry only an idempotent operation with backoff |
-| `503` | Required sequencer, wallet, indexer, node or realtime source unavailable | Preserve state and retry with backoff |
+| `500` | Unexpected Aura failure | Reconcile uncertain writes before any retry |
+| `503` | Required sequencer, wallet, indexer, node or realtime source unavailable | Read the reason and check who owns any retry |
+| `504` | The venue cannot confirm the outcome | Keep the original request and check its status |
+
+## Trading interruptions
+
+- **Outcome unknown.** For an order, cancel, cancel-all, cancel batch or
+  dead-man switch operation, a venue `504` means the request may have
+  succeeded. Check [request progress](/api-reference/integrator-guide#idempotent-writes-and-partial-success).
+  Repeat only the identical request if the caller owns retry. A missing
+  signature on a confirmed acceptance is a separate case.
+- **Busy market or account.** For `503 market_busy` honor the one-second
+  retry hint. For `503 payout_in_progress` check who will retry the
+  cancellation. An order blocked by payout needs a manual retry.
+- **Wallet recheck.** A temporary recheck can return `409` and block new
+  exposure on that account. Cancels, timer operations and revoking trading
+  permission remain available. Reconcile before trying again.
+- **Full stop.** Unlike an ordinary matching pause, a full stop blocks
+  placement and cancellation. Show the last confirmed state and its time.
+  Deadlines keep running and holds can remain until recovery, with no
+  guaranteed end time. Outstanding cancellations and elapsed deadlines
+  are processed before matching resumes.
 
 ## Security-sensitive conflicts
 
@@ -58,8 +78,9 @@ signatures or raw signed payloads in logs or support messages.
 
 After an SSE connection is established, Aura can send `event: aura-error` with
 `recoverable`, `code`, `requestId` and `lastCursor`. It can also send
-`event: aura-reset`. A reset is not a normal retry: replace local state from a
-fresh snapshot and resume after that snapshot's cursor.
+`event: aura-reset`. Treat this as a gap across the whole connection.
+[Rebuild each view](/api-reference/realtime#reset-means-replace-state)
+before trusting live updates again.
 
 The stable stream codes are `slow_consumer`, `replay_unavailable`,
 `session_expired`, `session_revoked`, `session_revalidation_unavailable`,
@@ -81,7 +102,7 @@ than guessing.
    first query its status or reconcile its transaction/order identifier.
 3. Batch cancellation can partially succeed. Process each result instead of
    retrying the entire batch with a new key.
-4. Webhooks are at least once. Deduplicate the durable event ID and acknowledge
+4. Webhooks are at least once. Deduplicate by endpoint and event ID and acknowledge
    duplicates successfully.
 5. Once an Alephium transaction is broadcast, use
    `GET /v1/transactions/{txId}` rather than blindly submitting a replacement.

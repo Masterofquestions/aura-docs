@@ -35,11 +35,16 @@ The SDK sends `x-aura-developer-key` and `x-aura-trading-authorization`
 on `POST /v1/orders`. Aura supplies attribution, verifies the grant and
 signs internally. Leave `builderCode` out of the body.
 
-A freeze revokes trading grants. If a freeze refuses a reserved order or
-timer change, retrying that same request returns the stored `403` even after
-thaw. Get a new grant, reconcile outstanding requests and confirm the trader
-still wants the action. Use a new order with a new `clientOrderId` or a new
-timer `idempotencyKey`.
+A freeze immediately ends existing sessions and trading grants. Orders
+can still trade until the venue receives the cancellation. The venue then
+cancels all unfilled amounts and releases their reserves inside the frozen
+account. Earlier matches and deposits already in progress still need
+reconciliation. Thaw restores neither orders nor priority.
+
+A freeze refusal stored after reservation stays `403` for that order or
+timer change, even after thaw. Have the owner sign in again, get a new grant,
+reconcile outstanding requests and confirm the trader still wants the action.
+Use a new `clientOrderId` or timer `idempotencyKey` for a new decision.
 
 ## Size the order from the network settings
 
@@ -86,7 +91,8 @@ before fees.
 ## Fees and cost caps
 
 For `fees.feeModel` of `taker_curve`, the maker pays zero. For each taker
-fill, use its `quantityBaseUnits` (`q`) and `executionPriceTick` (`t`).
+fill, use its share quantity in base units (`q`) and execution tick (`t`).
+On a private fill these are `fillQuantityBaseUnits` and `executionPriceTick`.
 Read `P = trading.pricePrecisionTicks`, `R = fees.tradeFeeRate` and
 `D = fees.denominator` from the configuration.
 
@@ -102,8 +108,8 @@ Compare with `feeBaseUnits` on each estimated fill and
 For one ten-share taker fill at 625 ticks, the fee is
 `floor(10,000,000 × 800 × 625 × 375 / (10,000 × 1,000²)) = 187,500`
 units (0.1875 USDT). The debit is 6,437,500 units. For this BUY, the cost
-bound at the limit is also 6,437,500. Automatic funding needs one extra
-base unit. Allow **6,437,501** spendable units and that much room in each
+bound at the limit is also 6,437,500. This example uses an otherwise unused
+wallet. Its automatic deposit needs one extra base unit. Allow **6,437,501** spendable units and that much room in each
 [grant limit](/api-reference/authentication#grant-access-to-one-key) for
 this one order. Recalculate for your kit's precision, size and price.
 
@@ -112,14 +118,15 @@ this one order. Recalculate for your kit's precision, size and price.
 Use `quote.request.costBoundBaseUnits`. The standard rounding rule for cost caps
 allows for partial fills. For a quantity limit order, take the principal at
 the limit price and add the fee allowance for a BUY or subtract it for a SELL.
-Round the allowance **up** when partial fills are allowed, otherwise down.
+Round the allowance **up** for this partial-fill limit order.
 A post-only order has zero fee allowance. Actual fees still round down.
 
-For a resting order of quantity `Q` with bound `B`, each fill of size `q`
-must independently fit its share of the bound. A BUY can pay at most
-`floor(B × q / Q)` including fees. A SELL must receive at least
-`ceil(B × q / Q)` after fees. A market BUY can use savings on earlier fills
-within its total budget.
+For a limit BUY of quantity `Q` with bound `B`, each fill of size `q` can
+cost at most `floor(B × q / Q)` including fees, even on the first pass.
+Each SELL fill must return at least `ceil(B × q / Q)` after fees, including
+an immediate-or-cancel (IOC) SELL. An IOC BUY can spend savings from earlier
+fills in the same group. Check the total debit so far against
+`floor(B × total filled quantity / Q)` after each fill.
 
 For example, buying 3.001 shares at 625 ticks gives 1,875,625 principal
 units and a computed fee of 56,268.75. Round the allowance up to 56,269 for
@@ -130,16 +137,24 @@ A tighter order may never fill. Check for `COST_BOUND_LIMITED`.
 
 ## Quote the same terms you will send
 
-Choose four hours for this practice order, within both configured limits.
-At least three hours must remain before the earlier of expiry and the
-settlement deadline (48 hours from creation at launch).
+Use the same 24-hour order expiry for the quote and the order. The venue
+requires at least three hours left until the earlier of the order expiry
+and the settlement limit (48 hours from creation at launch). Equality
+passes this timing check. Leave extra time for review and transmission.
+Even a longer expiry gives at most about 45 hours to trade.
+
+With less time, a new order can fail with `400 settlement_window_too_short`
+before funds are held. An accepted remainder stops trading and expires with
+`endReason` set to `settlement-window-closed`. Earlier matches keep their
+settlement obligations. If a payout delays processing, check the hold until
+the release appears.
 
 The **quote** lasts only `trading.quoteLifetimeMs` (2,000 ms by default,
 10,000 ms maximum). Its `expiresAt` differs from the order's. Let the trader
 review a preview at their own pace. Fetch a fresh quote when they confirm.
 
 ```ts
-const lifetime = 4 * 60 * 60 * 1000
+const lifetime = 24 * 60 * 60 * 1000
 if (BigInt(lifetime) > BigInt(trading.maximumIntentLifetimeMs) ||
     BigInt(lifetime) > BigInt(trading.maximumSettlementWindowMs)) {
   throw new Error('Review supported lifetime')
@@ -222,7 +237,8 @@ const placed = await tradingAura.orders.place(request)
 Send only the reviewed data to the server. Keep the cookie in the browser.
 Verify the market, terms and limits against the trader's approval and grant
 on the server. Supply a unique unsigned 64-bit decimal `clientOrderId`.
-Implement `saveOrder` as a durable write of the unsent request.
+Implement `saveOrder` as a durable write of the whole unsent request with
+the network, venue, owner, authorization ID and generation.
 
 - **Expired before sending or stale book during quoting.** Do not send the
   stale request. Fetch a fresh snapshot and rerun `checkedQuote` and the
@@ -231,37 +247,112 @@ Implement `saveOrder` as a durable write of the unsent request.
 - **Sent but the outcome is uncertain.** [Reconcile and retry](/api-reference/integrator-guide)
   the saved body under the same authorization generation. Never recompute
   expiry or substitute a new quote on that retry.
-- **Accepted.** Save `placed.intentHash` and any receipt. With
-  `receiptPending: true` this BUY cannot be funded without the signed receipt
-  and will lapse at its funding deadline. Check its status and place a new
-  order only after confirming the original has lapsed. A successful cancellation
-  with `receiptPending: true` already took effect. Do not repeat it.
+- **Accepted.** Save `placed.intentHash` as `orderId` and keep the first
+  answer including any signed receipt. Acceptance alone proves no fill.
+  With `receipt: null` and `receiptPending: true`, count acceptance once.
+  If this BUY needs a deposit and is marked to lapse, no later proof or
+  retry can start it. Wait for the funding deadline (180 seconds from
+  acceptance) and verify lapse before placing another order. A deposit
+  that already started continues. A successful cancellation with pending
+  proof stands.
+- **The wallet cannot verify a signed BUY reply.** The app says the order
+  may have been placed and offers to check that same order before you
+  place another. No money moves on unchecked evidence. If the venue
+  accepted it and the wallet can now verify the reply, the deposit
+  continues. This differs from an accepted BUY marked to lapse.
 
 Use a seeded crossing order to observe a fill and a separate resting order
 to practice cancellation if the first fills completely.
 
-Supply exactly one of `quantityBaseUnits` and BUY-only `spendBaseUnits`.
-Omit `costBoundBaseUnits` with a spend budget. IOC SELL requires that bound
-as minimum proceeds and omits the limit tick.
+### Other order forms
+
+Choose exactly one size. Use positive base-unit integers written as decimal
+strings without signs or leading zeros. A quantity must be a whole number of
+lots. Use the same fields for quoting and placing. Omit `allowPartialFill`
+or set it to `true`. All-or-none and fill-or-kill orders are unavailable.
+
+| Side and type | Size | `limitPriceTick` | `costBoundBaseUnits` |
+| --- | --- | --- | --- |
+| BUY `gtc_limit` | `quantityBaseUnits` | Required | Optional maximum debit |
+| BUY `gtc_limit` | `spendBaseUnits` | Required | Omit |
+| SELL `gtc_limit` | `quantityBaseUnits` | Required | Optional minimum credit |
+| BUY `ioc_market` | `quantityBaseUnits` | Omit | Optional maximum debit |
+| BUY `ioc_market` | `spendBaseUnits` | Omit | Omit |
+| SELL `ioc_market` | `quantityBaseUnits` | Omit | Required minimum proceeds |
+
+A market order never rests. For both market orders and immediately
+crossing limits, read `trading.maximumFillsPerBatch` from the deployment.
+This is the measured first-pass limit. There is no separate ceiling on the
+value waiting to settle. If the limit prevents another executable fill,
+Aura cancels the remainder with `settlement-batch-fill-limit` and releases
+its unmatched reserve at once. Matched reserves stay held, including any
+savings still needed for a partially filled IOC BUY awaiting funding.
+
+Reaching the count alone does not end a limit order. With nothing further
+executable, an eligible limit remainder can rest and trade later. An
+ordinary IOC remainder expires with `ioc-remainder`. Exact exhaustion
+leaves no remainder to end.
 
 ## Follow execution and settlement
 
 Start [private streams](/api-reference/realtime) from an account snapshot
-before submission. An exact retry repeats the first answer. For current
-state, page through `GET /v1/users/{address}/orders?status=all` with the
-owner's session. Match the intent hash to `id` there and `orderId` in account
-data. The default open-order filter can omit a completed order.
+before submission. Use the owner's session for current state. Match
+`orderId` to the accepted intent hash within the same network, venue and
+account. A `clientOrderId` alone is insufficient.
 
-| Observation | How to account for it |
+Read the whole order's `status` and its `remainderStatus` separately.
+
+| Whole order | What to check |
 | --- | --- |
-| `pending` | While matching is paused, a new order can be waiting for its first turn. It keeps its place and hold but stays off the public book. After a match, this status can also mean quantity could return if the other side fails to fund. Keep watching the order and its holds. |
-| `suspended` | The held remainder awaits a deposit. Open quantity is zero. History gives `suspendedTail` in shares and the account gives `suspendedTailQuantityBaseUnits`. |
-| `matchedPending`, `settled`, `unwound` | These history fields are human shares. Count settled shares separately from provisional matches and permanently unwound amounts. Account quantities use base units. |
-| `expired` or `cancelled` | Read `endReason` when present. A permanently short settlement window ends the order and frees the remaining hold. Cancellation is final only when no quantity can return. |
+| `pending` | Read all `pendingReasons`. With `first_pass`, a delayed order keeps its turn and hold off book. With `counterparty_deposit`, some matched shares can return at their original priority. A full match awaiting final settlement has `settling` and may also have a deposit wait. |
+| `open` | A remainder is open. Check `bookEligible` and `blockReasons` before assuming it can trade. |
+| `suspended` | A small remainder awaits a deposit. Its displayed open quantity is zero. |
+| `filled` | Every original share has settled. |
+| `expired` or `cancelled` | Read `endReason`. No shares can return to this order. Earlier trades may still settle or unwind, even after a final cancellation. |
+
+The initial `orderStatus` can be `open` even for a healthy immediate order.
+During a matching pause an order that can wait keeps its hold and first
+turn. An arriving IOC closes unfilled and releases its reserve. A full
+service stop has [different rules](/api-reference/errors#trading-interruptions).
+
+The remainder can be `open`, `suspended` or absent even while the whole
+order is pending. For example, if 99 shares may return and one share
+is held, the order is pending with a suspended remainder. Use these
+string counts in share base units. Sum them as integers.
+
+```text
+quantityBaseUnits = openQuantityBaseUnits + suspendedTailQuantityBaseUnits
+                  + matchedPendingQuantityBaseUnits + settledQuantityBaseUnits
+                  + cancelledQuantityBaseUnits + unwoundQuantityBaseUnits
+```
+
+Expired untraded shares count as cancelled. Only permanent match losses
+on this leg count as unwound. Shares that can return are already in
+matched pending. Read `canReturn` for that possibility and `fundingState`
+for the deposit. Use actual holds for reserved money, including rounding.
+A later fill can wait behind an earlier one on the same order, even after
+a taker becomes a maker. The later fill can miss its own deadline.
+
+On `GET /v1/users/{address}/orders`, omission means `status=working`.
+It includes open, suspended and pending orders plus any order with a
+positive matched pending amount. Each named status is exact. For example,
+`status=open` misses pending orders with open remainders. Start
+`status=all` at its own first page to see every accepted order.
+
+Use `status=ended` for venue endings such as a short settlement window,
+a batch capacity stop, a stale plan or an impossible cost bound. A limit
+remainder below the principal minimum at its signed price can stay held
+while a match awaits a deposit. If it remains too small without that wait,
+Aura cancels it as `below-minimum-remainder` and lists it in Ended orders.
+Ordinary expiry, manual cancellation and ordinary IOC expiry are outside
+that filter.
 
 ## Cancellation and dead-man switch
 
-For an open remainder, persist a fresh UUID as `cancelId`. The SDK uses
+A positive `cancellableQuantityBaseUnits` identifies a possible target
+before authority checks. A waiting first turn or held remainder can be
+cancelled directly or by filtered selection, even with zero displayed open
+shares. For the single-order example, persist a fresh UUID as `cancelId`. The SDK uses
 `POST /v1/orders/cancel-batch` even for this single intent hash.
 
 ```ts
@@ -275,9 +366,16 @@ if (batch.status === 'pending') {
 ```
 
 Keep checking pending items. Fills can race a cancellation. A restricted
-selection is checked as a whole before signing, then each accepted target
-has its own result. Filtered pages cover up to 100 newest orders. Use
-[the batch retry rules](/api-reference/integrator-guide) for subsequent pages.
+selection is checked as a whole before signing, then each target has its
+own result. Filtered pages cover up to 100 newest eligible orders. Follow
+[the batch retry rules](/api-reference/integrator-guide#idempotent-writes-and-partial-success)
+before advancing.
+
+A queued request alone gives no protection. Once cancellation takes effect,
+the unmatched reserve is released. If you cancel the held share in the
+99-plus-one example, the 99 matched shares can still settle or unwind but
+cannot rejoin this order. You give up their priority. A fully matched
+order with no remainder cannot be cancelled directly.
 
 Cancel-all and timer changes require unrestricted cancellation rights. The
 dead-man switch covers the **whole account**. The single-market practice
@@ -293,8 +391,13 @@ const armed = await timer.arm({ idempotencyKey: armId, timeoutMs: 60_000 })
 Call `timer.refresh(heartbeatId)` with a new saved UUID for each heartbeat
 while the controller is healthy. Check `timer.status()` after interruption.
 Use `timer.disarm(disarmId)` with a fresh UUID for an intentional stop.
-While `cancelling`, reconcile the remaining orders. Expiry cancels open
-remainders and leaves committed fills to settle.
+Check the generation and actual expiry. Refresh extends an unexpired
+armed timer. Arming again starts a new generation. Once due, the timer
+blocks new orders and all three changes until cancellation finishes.
+While `cancelling`, reconcile progress across the account, including held
+remainders. A busy account can take longer without blocking other timers.
+Only `triggered` means the sweep finished. Committed fills can still settle
+or unwind. Arm again to protect new orders.
 
 <Warning>
   Tell users that a browser heartbeat stops if the tab closes, the device
