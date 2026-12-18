@@ -11,7 +11,7 @@ Aura separates three concerns:
 | None | Anonymous public client | No |
 | Developer key | Builder, environment, scopes and quota | **No** |
 | Wallet session | A wallet that signed a one-time challenge | Only for session-bound endpoints; it cannot authorize restricted trading by itself |
-| Restricted trading authorization | A user's bounded consent grant for one developer key | Only within its market/outcome, BUY/SELL, expiry and cap policy |
+| Restricted trading authorization | A user's bounded grant to a builder through its current key | Only within its market/outcome, BUY/SELL, expiry and cap policy |
 
 Private account and private-webhook operations can require both a developer key
 and the matching wallet session. Restricted order requests instead require the
@@ -61,7 +61,8 @@ In Aura, the trader opens **Settings → Account → Restricted trading access**
 and chooses **Create** under **Builder credentials**.
 
 1. Enter `key.id` in **Developer key UUID** and `key.builderCode` in
-   **Canonical builder code**. A trading permission names exactly one key ID.
+   **Canonical builder code**. Check the builder and read the
+   [key replacement policy](/api-reference/authentication#replace-a-developer-key).
 2. Set a label and expiry. For the [practice BUY](/api-reference/place-your-first-order),
    enter the market contract ID and select **Place**, **Cancel**, **BUY** and
    **YES** only. For one BUY on an otherwise unused practice account, set
@@ -70,39 +71,23 @@ and chooses **Create** under **Builder credentials**.
    with the trader first. Additional orders need daily headroom and concurrent
    orders need active headroom. This grant cannot change the account-wide timer.
 3. Choose **Review and create**, check the terms in the signer and confirm.
-   Deliver the one-time trading authorization to the intended builder through
+   Deliver the trading authorization to the intended builder through
    its secure setup flow.
 
 ### Replace a developer key
 
-Rotation immediately revokes the old key. The replacement keeps the builder
-code and expiry but has a **new ID**. The old permission fails with `401`
-on the replacement key. Rotating that permission only changes its secret.
-For each trader, orders, cancellations and timer refreshes are refused until
-the trader grants a **new permission** for the new ID with the required scope.
+Use the builder's wallet session. A developer key alone cannot authorize
+its own replacement. Save a fresh UUID as `rotationId` and call
+`walletAura.developerKeys.rotate(key.id, rotationId)`. The old key stops
+working immediately. Install the returned developer secret on your server
+and use the returned key record. If the reply is lost, follow the
+[recovery steps](/api-reference/integrator-guide#idempotent-writes-and-partial-success).
 
-Live orders stay live and can fill. The trader can cancel open remainders
-from the **Dashboard**. Once authorized again, the builder can cancel earlier
-orders within the new grant's scope. An armed dead-man timer keeps running.
-Without a refresh or disarm, expiry starts cancelling open orders across the
-**whole account**, including other orders. Committed fills still settle.
-
-1. Before planned rotation, stop placing orders and reconcile outstanding
-   requests for every trader. Cancel live remainders while the old key works.
-   Confirm the results in owner order history and check for racing fills.
-   Coordinate any armed timer with the trader in **Settings → Account → Dead-man
-   switch**. Keep it covered until the trader takes over or agrees to disarm it.
-2. Save a fresh UUID as `rotationId` before calling
-   `walletAura.developerKeys.rotate(key.id, rotationId)`. Install the returned
-   secret and use the returned key record. Follow the
-   [retry rules](/api-reference/integrator-guide) if the reply is lost.
-3. Give each trader the new ID and code. Have them revoke obsolete access and
-   [create a new permission](/api-reference/authentication#grant-access-to-one-key).
-   Reconcile orders and timer status before resuming. Timer changes require
-   unrestricted cancellation rights.
-
-If a key may be compromised, revoke or replace it immediately. Alert traders
-to manage their live orders and timers in Aura while access is restored.
+Each existing trading permission follows the same builder's replacement key.
+The trader need not approve it again. Keep using the permission's own secret.
+Its limits and expiry stay the same. Rotation does not reset daily usage
+or rate counters. Only a replacement transfers permission. Revoking or deleting the
+key without a replacement ends its permissions, as does revoking the replacement.
 
 <Warning>
   Do not embed a privileged developer key in browser JavaScript. Anyone can
@@ -119,9 +104,10 @@ to manage their live orders and timers in Aura while access is restored.
 
 Use the **embedded wallet** for the order and funding guides. A missing custody
 account produces `WALLET_ACCOUNT_NOT_FOUND` on the quote and a `404` on funding.
-For local practice, the kit's `signIn` step in
-`packages/builder-sdk/examples/practice.mjs` creates the test wallet and
-performs the exchange below with a local cookie jar.
+For [local practice](/api-reference/introduction#practice-with-the-local-kit),
+use the account the kit prepares. Sign in and grant permission in the Aura app.
+The following exchange explains how the app establishes a session. A builder
+does not need a private wallet route to run the example.
 
 ### Embedded wallet
 
@@ -172,7 +158,10 @@ const walletAura = createAuraClient({
 
 Keep the HttpOnly cookie in the browser. The SDK sends `csrf` in `x-csrf-token`
 for cookie-authenticated writes. Update it after refreshing the session.
-If a challenge expires, start the exchange again.
+If a challenge expires, start the exchange again. A valid email code for a
+frozen account reports the freeze. After thaw, sign in again. A mailed
+link to request codes again does not lift the limit of six codes per hour
+from one public IP address to one mailbox.
 
 ### Grouped wallet for reads and key management
 
@@ -222,23 +211,24 @@ BUY/SELL caps, expiry and builder attribution. The API signs and submits an
 authorized intent internally; intent signatures and cancel signatures are not
 returned to the builder.
 
-Users can inspect, rotate and revoke that authorization. Revoking a developer
-key stops the builder identity; revoking the user authorization stops its
-trading power. Treat these as independent controls.
+Users can inspect, rotate and revoke their trading authorizations. Revoking
+a grant ends its trading power. For changes to the builder's credential,
+see [Replace a developer key](/api-reference/authentication#replace-a-developer-key).
 
-Creation, rotation and revocation deliberately remain in Aura's signer iframe
-and first-party authorization console, where each high-authority action is bound
-to explicit user consent. The `aura_trade_…` secret is shown once and delivered
-to the builder the user selected. The builder must place it directly in a
-server-side secret store and send it only in
-`x-aura-trading-authorization` alongside its developer key.
+Only Aura's signer and first-party console let a user create, rotate or
+revoke a grant. After full-page approval, Settings can restore the result
+in the same tab for up to 24 hours or until you dismiss it. The trading
+secret stays hidden until you choose to reveal it. Send it only to the
+chosen builder. The builder must store it securely on the server and send
+it in `x-aura-trading-authorization` alongside its developer key.
 
 The builder API and `@aura/builder-sdk` cannot mint or broaden an authorization.
 Do not call wallet-svc or enclave internal routes.
 
 The first-party console keeps the same idempotency key when a create or rotation
-has an ambiguous transport failure. The authorization service never replays a
-show-once secret: if the write committed but the response was lost, the console
+has an ambiguous transport failure. The service cannot return a lost
+secret on retry. Check the result first. If the write committed but
+the response was lost, the console
 reloads the resulting authorization ID and generation, then requires the user
 to rotate with a new idempotency key or revoke it. Reusing an idempotency key
 with different terms is a conflict. These recovery operations remain inside the
@@ -268,8 +258,11 @@ invalidates every cookie and bearer token for that wallet, including the
 presented session.
 
 The wallet's **Sign out everywhere** confirmation offers a separate choice
-to also revoke developer keys and restricted trading access. Do not infer
-that those credentials were revoked from session expiry alone.
+to also revoke developer keys and restricted trading access. The preview
+expires after 30 seconds. Reopen it if necessary and confirm in the signer.
+Ending sessions alone leaves keys and grants active. An already submitted
+BUY may finish funding. Browser heartbeats can stop, so check any armed
+[timer](/api-reference/place-your-first-order#cancellation-and-dead-man-switch).
 
 Cookie-authenticated logout and revocation are writes and require the current
 `x-csrf-token`. Bearer callers are CSRF-exempt. `POST /v1/auth/logout` revokes

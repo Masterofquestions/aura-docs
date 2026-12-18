@@ -17,9 +17,14 @@ require explicit authority from the user.
 
 ## Practice with the local kit
 
-Aura runs no shared practice market. The local kit will start an Alephium node,
-database, API, sequencer, indexer and wallet service on your machine. It will
-provide test funds and a seeded market with liquidity for a fill.
+Aura runs no shared practice market. The launch kit will bundle the services,
+Alephium node and database so you can practise without the source repository.
+It provides a funded test account and a market with liquidity.
+
+Use an isolated development machine. The database accepts connections on
+loopback without a password. If building the kit from source, use a fresh
+checkout because the launcher regenerates contract files. Windows may show
+two files changed by line endings alone.
 
 <Note>
   The kit is in development. These two commands are placeholders until the kit
@@ -35,17 +40,20 @@ provide test funds and a seeded market with liquidity for a fill.
    `AURA_NETWORK` to the expected network from the kit. In the JavaScript
    and TypeScript snippets, supply those same values as `baseUrl` (without a
    trailing slash) and `expectedNetwork`. Keep them together for the entire run.
-2. [Sign in with the embedded practice wallet](/api-reference/authentication#embedded-wallet).
-   Create and [rotate a developer key](/api-reference/authentication#replace-a-developer-key)
-   before granting trading permission. Use the replacement key's ID and code.
+2. Use the Aura app to [sign in](/api-reference/authentication#embedded-wallet)
+   and grant the example program permission to trade. Create the builder key
+   and supply its public ID and code for the [grant](/api-reference/authentication#grant-access-to-one-key).
+   Practise [key replacement](/api-reference/authentication#replace-a-developer-key)
+   with the builder's session. The example starts from the prepared account.
 3. Read the [network settings and book](/api-reference/quickstart).
    To practice with the [account-wide safety timer](/api-reference/place-your-first-order#cancellation-and-dead-man-switch),
    get separate consent for unrestricted cancellation and arm it before
    placing orders. On the seeded market, [place an order](/api-reference/place-your-first-order),
    observe a fill and cancel resting quantity.
-4. The example check will compare fills, fees, holds and balances with the
-   expected amounts, then request a [withdrawal](/api-reference/funding) and
-   reconcile the wallet. Stop on any mismatch.
+4. Follow the fill through settlement and indexing. Verify the return of
+   idle trading funds after cancellation. Compare fills, fees, holds and the
+   final wallet balance with the expected amounts. Stop on any mismatch.
+   Finish with an [unsigned withdrawal build](/api-reference/funding).
 
 At launch the mainnet origin is `https://api.aura.markets` and the network name
 is `mainnet`. It uses real funds. Never default to that origin for practice.
@@ -121,8 +129,9 @@ The [quickstart](/api-reference/quickstart) maps each field to its unit.
 ## Compatibility
 
 From mainnet launch, the compatibility promise covers every published operation.
-Before launch the API may change without notice. From launch, Aura will announce
-breaking changes on [API Changes](/api-reference/changes) before they take effect.
+Before launch the API may change without notice. From launch, breaking changes
+require a new version. Aura will announce them on [API Changes](/api-reference/changes)
+before they take effect.
 
 <CardGroup cols={2}>
   <Card title="Your first API call" icon="play" href="/api-reference/quickstart">

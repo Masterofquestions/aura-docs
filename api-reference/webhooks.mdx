@@ -188,8 +188,8 @@ The account owner can check `walletAura.account.listWebhookAuthorizations(addres
 Revoking an endpoint's current developer key immediately shows the endpoint
 and its private authorization as `revoked`, with `pauseReason` set to
 `developer_key_revoked`. Key rotation moves non-revoked endpoints to the
-replacement key. Check [trading permission for the new key ID](/api-reference/authentication#replace-a-developer-key)
-separately.
+replacement key. See [key replacement](/api-reference/authentication#replace-a-developer-key)
+for trading permissions.
 
 Independent endpoints may deliver concurrently, but each endpoint retains its
 own durable order. The worker defaults to 64 endpoint lanes (deployment range

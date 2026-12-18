@@ -42,7 +42,7 @@ signatures or raw signed payloads in logs or support messages.
 - `idempotency_secret_unrecoverable` applies to a committed developer-key
   operation. List the keys and identify the committed key. If you lost its
   secret, follow the [key replacement steps](/api-reference/authentication#replace-a-developer-key).
-  Check live orders and each trader's permission for the new key ID before resuming.
+  Follow every page of the key list if needed.
 - For a lost webhook creation or rotation reply, [retry exactly](/api-reference/webhooks)
   within 24 hours. On `webhook_secret_replay_expired` the original key is
   spent. Check the endpoint and generation before deciding whether to rotate.

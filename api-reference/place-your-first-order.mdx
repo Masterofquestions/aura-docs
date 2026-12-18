@@ -17,8 +17,8 @@ for the builder to sign.
    `account:read` and `realtime:public` for the corresponding reads.
 2. Give the trader both `key.id` and `key.builderCode` for the
    [console grant](/api-reference/authentication#grant-access-to-one-key).
-   After rotation, [check permission for the new key ID](/api-reference/authentication#replace-a-developer-key)
-   before trading. Check market, side, outcome, caps and expiry.
+   Check market, side, outcome, caps and expiry. For rotation, follow the
+   [key replacement steps](/api-reference/authentication#replace-a-developer-key).
 3. Use the trader's [embedded wallet](/api-reference/authentication#embedded-wallet)
    client `walletAura` for quotes and private reads.
    Use a **server-side** client for submission. Supply `developerKey` and

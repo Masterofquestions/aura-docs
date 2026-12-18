@@ -52,7 +52,8 @@ request budgets at once.
 ## Key-specific quotas
 
 The wallet that owns a developer key can choose bounded quotas at creation and
-inspect them later. Rotation preserves the integration's scopes and limits.
+inspect them later. [Key replacement](/api-reference/authentication#replace-a-developer-key)
+preserves the integration's scopes and limits.
 Revocation immediately invalidates the key and disables its webhook delivery.
 
 If your legitimate workload cannot fit, reduce fan-out and contact Aura before
