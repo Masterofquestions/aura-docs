@@ -20,7 +20,8 @@ key record rather than assuming a universal premium tier.
 
 ## Response headers
 
-Every limited response exposes standard rate-limit metadata:
+The three `RateLimit-*` counters are optional. A `429` can arrive with
+only `Retry-After` if a credential check limits the request first.
 
 | Header | Meaning |
 | --- | --- |
@@ -29,15 +30,17 @@ Every limited response exposes standard rate-limit metadata:
 | `RateLimit-Reset` | Time until the bucket resets |
 | `Retry-After` | Minimum delay after a `429` |
 
-Treat header values as opaque strings unless the published specification says
-otherwise. When a `429` is returned, honor `Retry-After` and add jitter so many
-workers do not reconnect together.
+On `429`, wait at least as long as `Retry-After` specifies, then add jitter
+so workers spread out their retries. If the header is missing, use bounded
+exponential backoff with jitter. For writes, follow the operation's
+[retry rules](/api-reference/integrator-guide#idempotent-writes-and-partial-success).
 
 ## Realtime limits
 
-SSE connections are limited per IP, session and developer key. Reconnecting
-aggressively after a deploy or network outage can consume the connection and
-request budgets at once.
+Signed-in SSE connections for one wallet address share a single allowance
+across sessions. Developer-key and applicable IP limits also apply.
+Opening another session does not increase the wallet's allowance.
+Connection limits are separate from the number of topics on each stream.
 
 - Reuse a stream for several topics. Request up to 20 topics with a
   wallet session. Without one, the anonymous limit is 8 public topics,

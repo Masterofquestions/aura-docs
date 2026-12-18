@@ -24,6 +24,8 @@
       "messages": {
         "auraEvent": { "$ref": "#/components/messages/auraEvent" },
         "auraReset": { "$ref": "#/components/messages/auraReset" },
+        "auraMarketReset": { "$ref": "#/components/messages/auraMarketReset" },
+        "auraDelayed": { "$ref": "#/components/messages/auraDelayed" },
         "auraError": { "$ref": "#/components/messages/auraError" },
         "heartbeat": { "$ref": "#/components/messages/heartbeat" }
       }
@@ -38,6 +40,8 @@
       "messages": [
         { "$ref": "#/channels/realtimeStream/messages/auraEvent" },
         { "$ref": "#/channels/realtimeStream/messages/auraReset" },
+        { "$ref": "#/channels/realtimeStream/messages/auraMarketReset" },
+        { "$ref": "#/channels/realtimeStream/messages/auraDelayed" },
         { "$ref": "#/channels/realtimeStream/messages/auraError" },
         { "$ref": "#/channels/realtimeStream/messages/heartbeat" }
       ]
@@ -96,6 +100,33 @@
         "description": "Fetch and install a fresh snapshot, then reconnect after that snapshot's cursor. Merely adopting currentCursor leaves stale state in memory.",
         "contentType": "application/json",
         "payload": { "$ref": "#/components/schemas/realtimeReset" }
+      },
+      "auraMarketReset": {
+        "name": "aura-market-reset",
+        "title": "Reload one market topic",
+        "description": "The SSE id equals currentCursor. It removes the topic from the parked set without advancing source positions. Reload the named view from a fresh snapshot before applying further changes to it. Never checkpoint this id without covering the gap or durably recording the required reload.",
+        "contentType": "application/json",
+        "payload": { "$ref": "#/components/schemas/marketReset" },
+        "examples": [
+          {
+            "payload": {
+              "schemaVersion": 2,
+              "type": "market.reset",
+              "topic": "market:abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789:book",
+              "currentCursor": "rt2.eyJ2IjoyLCJzb3VyY2VzIjp7InNlcXVlbmNlciI6eyJnZW5lcmF0aW9uIjoiZ2VuZXJhdGlvbi0xIiwic2VxdWVuY2UiOiIxODQzOTIiLCJvcmRpbmFsIjowLCJoYXNoIjoiMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZiJ9fX0"
+            }
+          }
+        ]
+      },
+      "auraDelayed": {
+        "name": "aura-delayed",
+        "title": "Updates delayed",
+        "description": "A private read is delayed. Mark the view stale and reload on recovery. This notice has no SSE id and never advances the resume cursor. A subsequent replay reset invalidates the whole connection.",
+        "contentType": "application/json",
+        "payload": { "$ref": "#/components/schemas/updatesDelayed" },
+        "examples": [
+          { "payload": { "schemaVersion": 2, "type": "updates.delayed", "source": "sequencer" } }
+        ]
       },
       "auraError": {
         "name": "aura-error",
@@ -178,6 +209,27 @@
           "currentCursor": { "type": "string", "pattern": "^rt2\\." },
           "sources": { "type": "array", "minItems": 1, "maxItems": 3, "uniqueItems": true, "items": { "type": "string", "enum": ["main", "sequencer", "wallet"] } },
           "occurredAt": { "type": "string", "format": "date-time" }
+        }
+      },
+      "marketReset": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["schemaVersion", "type", "topic", "currentCursor"],
+        "properties": {
+          "schemaVersion": { "type": "integer", "const": 2 },
+          "type": { "type": "string", "const": "market.reset" },
+          "topic": { "type": "string", "minLength": 1 },
+          "currentCursor": { "type": "string", "pattern": "^rt2\\." }
+        }
+      },
+      "updatesDelayed": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["schemaVersion", "type", "source"],
+        "properties": {
+          "schemaVersion": { "type": "integer", "const": 2 },
+          "type": { "type": "string", "const": "updates.delayed" },
+          "source": { "type": "string", "enum": ["main", "sequencer", "wallet"] }
         }
       },
       "realtimeError": {

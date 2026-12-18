@@ -59,32 +59,109 @@ or an SSE `id:` line. Do not poll protocol configuration for a stream head.
 
 ## Use fetch-based SSE
 
-Start with the [authenticated client](/api-reference/authentication) for the
-wallet `address`. Supply application functions `installSnapshot` to replace
-stored state and `persistAndApply` to commit each change with its cursor.
-This example assumes a single account and coverage of the requested topics.
-Have `installSnapshot` finish the [account download](/api-reference/integrator-guide#download-a-complete-account)
-and reconcile changes before returning. Include the history needed for each
-view. If the snapshot does not cover a topic, rebuild that view separately.
+Use a fetch client that reads **all** named frames. A client that dispatches
+only `aura`, `aura-reset` and `aura-error` can miss a required reload. The
+[stream reference](/api-reference/asyncapi.json) describes both additional
+notices. Keep credentials out of the URL.
+
+This browser example covers one view with a complete, single-response
+snapshot. Use the selected `baseUrl` and a topic such as
+`market:{marketId}:book`. For a private topic use the matching
+[wallet session](/api-reference/authentication). Supply these callbacks:
+
+- `reload` freezes the view, fetches a fresh snapshot, installs it with its
+  `streamCursor` in one transaction and returns that cursor. Keep the view
+  stale if the download fails. For a paged account, establish coverage
+  using the durable inbox procedure below.
+- `apply` validates an `aura` envelope against the expected topic, source,
+  revision and payload schema, then commits the deduplicated change with
+  its cursor. Reject invalid data before committing.
+- `delayed` marks the view stale until a successful reload. `streamError`
+  handles an [error frame](/api-reference/realtime#stream-errors-and-reconnect).
 
 ```ts
-async function resetAccount() {
-  const snapshot = await walletAura.account.realtimeSnapshot(address)
-  await installSnapshot(snapshot)
-  return snapshot.streamCursor
+type View = {
+  topic: string
+  reload(): Promise<string>
+  apply(event: unknown): Promise<void>
+  delayed(source: string): void
+  streamError(error: unknown): void
 }
 
-await walletAura.realtime.subscribe({
-  topics: [
-    `user:${address}:orders`, `user:${address}:account`,
-    `user:${address}:funding`, `user:${address}:settlements`,
-    `user:${address}:fills`,
-  ],
-  cursor: await resetAccount(),
-  onEvent: async event => { await persistAndApply(event) },
-  onReset: resetAccount,
-})
+// Decode Aura's UTF-8, blank-line-separated SSE frames.
+async function* frames(body: ReadableStream<Uint8Array>) {
+  const reader = body.getReader()
+  const decoder = new TextDecoder('utf-8', { fatal: true })
+  let pending = ''
+  try {
+    for (;;) {
+      const { value, done } = await reader.read()
+      const parts = (pending + decoder.decode(value, { stream: !done })).split(/\r?\n\r?\n/)
+      pending = parts.pop()!
+      for (const part of parts) {
+        if (part.length > 262144) throw new Error('Oversized frame')
+        const fields = (key: string) => part.split(/\r?\n/)
+          .filter(line => line.startsWith(key + ':'))
+          .map(line => line.slice(key.length + 1).replace(/^ /, ''))
+        const data = fields('data')
+        if (!data.length) continue // Comments and id-only blocks carry no change.
+        yield { name: fields('event')[0], id: fields('id')[0],
+                body: JSON.parse(data.join('\n')) }
+      }
+      if (pending.length > 262144) throw new Error('Oversized frame')
+      if (done) return
+    }
+  } finally {
+    await reader.cancel()
+  }
+}
+
+async function follow(view: View, cursor: string, signal: AbortSignal) {
+  const url = new URL('/v1/realtime/stream', baseUrl)
+  url.searchParams.set('schemaVersion', '2')
+  url.searchParams.set('topics', view.topic)
+  const response = await fetch(url, {
+    signal, credentials: 'include', redirect: 'error',
+    headers: { Accept: 'text/event-stream', 'Last-Event-ID': cursor },
+  })
+  if (!response.ok) throw response // Inspect status and Retry-After.
+  if (!response.body || !response.headers.get('content-type')?.startsWith('text/event-stream')) {
+    await response.body?.cancel()
+    throw new Error('Expected SSE')
+  }
+  let delayed = false
+  for await (const { name, id, body } of frames(response.body)) {
+    if (body?.schemaVersion !== 2) throw new Error('Unexpected schema')
+    if (name === 'aura-delayed' && body.type === 'updates.delayed' &&
+        id === undefined && typeof body.source === 'string') {
+      delayed = true
+      view.delayed(body.source)
+    } else if (name === 'aura-market-reset' && body.type === 'market.reset' &&
+               body.topic === view.topic && id && id === body.currentCursor) {
+      break
+    } else if (name === 'aura-reset' && body.type === 'replay.reset' && id === undefined) {
+      break
+    } else if (name === 'aura-error' && body.type === 'stream.error' && id === undefined) {
+      view.streamError(body)
+      return
+    } else if (name === 'aura' && id && id === body.cursor) {
+      if (delayed) break
+      await view.apply(body)
+    } else {
+      throw new Error('Invalid stream frame')
+    }
+  }
+  // Close the old reader before replacing state, including after a clean EOF.
+  if (!signal.aborted) return view.reload()
+}
 ```
+
+Start with `const cursor = await view.reload()`, then call
+`await follow(view, cursor, signal)`. After a reload, reconnect with the
+returned snapshot cursor and bounded backoff. On a stream error, follow
+the error policy before reconnecting. On a read or validation failure,
+freeze the view and recover from durable state. Abort the previous attempt
+and discard any late results when the account or subscription changes.
 
 To inspect a public book, set `MARKET_ID` and `BOOK_CURSOR` from the same
 book snapshot, then use your [selected origin](/api-reference/introduction).
@@ -94,8 +171,6 @@ curl -N -H "Last-Event-ID: $BOOK_CURSOR" \
   "$AURA_BASE_URL/v1/realtime/stream?schemaVersion=2&topics=market:$MARKET_ID:book"
 ```
 
-Keep credentials out of the URL.
-
 ## Snapshot, then resume
 
 <Steps>
@@ -103,14 +178,16 @@ Keep credentials out of the URL.
     Use `/v1/realtime/book/{marketId}/snapshot` for a book or
     `/v1/realtime/account/{address}/snapshot` for the authenticated account.
   </Step>
-  <Step title="Install the snapshot atomically">
-    Keep its `bookVersion` or `accountVersion` and `streamCursor` with the state.
-  </Step>
   <Step title="Connect after the snapshot cursor">
     Send the cursor in `Last-Event-ID` for the same identity and topics.
-    Replay covers retained changes after that position. If paging a large
-    snapshot, start a durable inbox during the download and wait for a
-    complete baseline before applying buffered events.
+    Replay covers retained changes after that position. Start a durable
+    inbox as soon as you have the cursor, before fetching later pages of
+    an [account download](/api-reference/integrator-guide#download-a-complete-account).
+  </Step>
+  <Step title="Install the snapshot atomically">
+    Keep its `bookVersion` or `accountVersion` and `streamCursor` with the
+    state. Finish all pages and reconcile changes before applying buffered
+    events. Rebuild any view the snapshot does not cover separately.
   </Step>
   <Step title="Apply, then checkpoint">
     Apply and persist an event before advancing its resume cursor. Delivery is
@@ -282,14 +359,20 @@ Never jump to `currentCursor`. Without an `onReset` handler the SDK throws.
 ### Delays and individual views
 
 An undecided market can wait up to 10 seconds before its topic is set
-aside so others can continue. On `aura-market-reset` reload the named
-market from a snapshot. Likewise, if a single view was skipped, reload
-the affected view when instructed.
+aside so others can continue. An `id:` block without data can record
+that pause. It contains no change to apply.
 
-On `aura-delayed` show that updates are delayed. The notice does not
-advance the cursor. A delayed private read can hold up to 1,000 events
-per connection to preserve order. Reload when it recovers. On overflow
-perform full recovery.
+- **`aura-market-reset`** carries `market.reset`, the affected `topic`
+  and `currentCursor`. The SSE ID matches that cursor. It clears the pause
+  for that topic without advancing source positions. Reload the named view
+  from a snapshot. Before saving this or any later ID, finish the reload
+  or durably record the gap and buffer further updates for that view.
+  If instructed to reload a skipped view, follow the same procedure.
+- **`aura-delayed`** carries `updates.delayed` and the affected `source`.
+  Show that updates are delayed. There is no SSE ID. Keep the last
+  durable cursor. A delayed private read can hold up to 1,000 events
+  per connection to preserve order. Reload on recovery. Overflow or
+  `aura-reset` requires recovery of the whole connection.
 
 ## Stream errors and reconnect
 
@@ -310,8 +393,8 @@ last safe cursor. Handle the complete code set:
 
 Treat `recoverable` as authoritative. A recoverable frame permits a later
 reconnect; it does not mean retry immediately or continue applying stale state.
-The SDK passes every typed frame to `onStreamError`, retains `lastCursor`, and
-uses bounded backoff.
+The SDK routes `aura-error` to `onStreamError`. Do not rely on that
+callback for delay or market reset notices.
 
 - Reconnect with bounded exponential backoff and jitter.
 - On `slow_consumer`, reduce work in the callback or move persistence off the
@@ -322,10 +405,11 @@ uses bounded backoff.
   numeric money fields as protocol errors, not ignorable warnings.
 - Expect duplicates across reconnects and deployments.
 
-The service also enforces per-IP, per-session and per-developer-key connection
-limits. A connection closed during catch-up can still occupy its slot until
-the old work stops. If the replacement gets `429`, honor `Retry-After` and
-retry with jitter. Wallet events can lag by 30 seconds under load.
+Signed-in sessions for the same wallet address share a connection limit.
+Developer-key and applicable IP limits are separate. A connection closed
+during catch-up can still occupy its slot until the old work stops. If the
+replacement gets `429`, follow the [retry guidance](/api-reference/rate-limits).
+Wallet events can lag by 30 seconds under load.
 
 ## Book and settlement correctness
 
