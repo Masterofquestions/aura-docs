@@ -19,15 +19,22 @@ wallet flow. The builder's trading grant cannot approve them.
 
 Use the app for cross-chain transfers. The launch route uses Relay to or
 from USDT on Ethereum and a separate bridge between Ethereum and Alephium.
-Aura adds no surcharge. The bridge network cost comes from the customer's
-USDT. For a deposit, compare the direct bridge cost with the provider
-route. Above Relay's current per-transfer maximum, use the bridge directly.
+Review the quoted network cost in USDT before confirming. For a withdrawal,
+the final amount after Relay is an estimate until the funds reach Ethereum.
+For a deposit, compare the direct bridge cost with the provider route.
+Above Relay's current per-transfer maximum, use the bridge directly.
 
-If the app is preparing an address, wait for it. If a credit is under
-review, contact support and do not deposit again. For a withdrawal the
-bridge has accepted, keep the proof and track it in the app. There is
-no automatic refund for a bridge delay. The customer bears the loss if
-the bridge never recovers.
+If the app is preparing an address, wait for it. For a failed deposit,
+check the app for a return to the sending wallet by Relay. If the app
+asks for help or the credit is under review, give Aura support the transfer
+reference. Do not deposit again. A transfer from an exchange can require
+manual recovery. For funds Aura can recover, support verifies ownership
+of the deposit address before returning funds to the user's chosen address
+less the network cost. Blocked funds stay with Relay pending review.
+
+For a withdrawal the bridge has accepted, keep the proof and track it in
+the app. There is no automatic refund for a bridge delay. The customer
+bears the loss if the bridge never recovers.
 
 ## Balance and deposit requirements
 
@@ -71,11 +78,20 @@ freeze the funding flow and retry with backoff rather than guessing.
 After a deposit transaction is submitted, reconcile its transaction ID at
 `GET /v1/transactions/{txId}` and follow private funding realtime events.
 
-A missing deposit transaction alone cannot release a hold. For a conflicting
-spend, the deposit must be at least an hour old and two nodes must confirm
-the other spend at the required depth and again ten minutes later. Check
-actual releases. A late verified movement can still affect the balance
-after a funding failure without reopening the order.
+A missing deposit transaction alone cannot release a hold. For a conflict
+to count, the deposit must be at least an hour old. Two synchronized nodes
+must agree on the evidence and confirm the conflict again at least ten
+minutes later. Either of these can establish the conflict:
+
+- Both nodes confirm the same other transaction in the same block at the
+  required depth and show it spent an input of the deposit.
+- Both nodes know the same input and its origin, but the input is absent
+  from both complete lists of the owner's unspent outputs. This path needs
+  no named spending transaction. A truncated list cannot establish it.
+
+Check the actual hold and spendable balance before reusing funds. A late
+verified movement can still affect the balance after a funding failure
+without reopening the order.
 
 ## Funding history and status
 
@@ -179,8 +195,11 @@ compensation. This is separate from a native wallet withdrawal.
     ```
 
     For **ALPH** use this alternative in place of the collateral quote.
-    Omit `tokenId` and use a positive attoALPH amount or `max` for the
-    available maximum after fees. Each distinct request needs its own UUID.
+    Omit `tokenId`. An explicit amount in attoALPH must be positive and
+    meet the network's dust minimum for an output. Smaller amounts fail
+    with `withdrawal_amount_below_dust`. Use `max` for the available
+    maximum after fees. It must still meet that minimum. Each distinct
+    request needs its own UUID.
 
     ```ts
     const quote = await walletAura.funding.withdrawals.quote({
@@ -224,12 +243,20 @@ compensation. This is separate from a native wallet withdrawal.
 
 - **Unused quote expired.** On `funding_quote_expired`, request a new quote
   with a new key and review it again.
-- **Verified unsigned failure.** If custody proves the entire original
-  operation failed without any signature, send the original `buildRequest`
-  to `POST /v1/funding/withdrawals/resume-build` with the wallet cookie and
-  `x-csrf-token`. This reads the same ordered transactions even after expiry.
-  It does not extend the quote or submit a payment. The trusted signer
-  rechecks the operation and requests fresh approval.
+- **Verified unsigned failure.** Only if custody confirms the entire operation
+  failed without any signature, send the original `buildRequest` (same
+  `quoteId` and `idempotencyKey`) to `POST /v1/funding/withdrawals/resume-build`
+  with the wallet cookie and `x-csrf-token`. This retrieves the original
+  ordered transactions even after expiry. It neither extends the quote nor
+  sends a payment.
+
+  Pass the complete response to the first-party wallet as
+  `await wallet.resumeNativeWithdrawal(build)`. The initial
+  `submitNativeWithdrawal` path rejects an expired quote. The recovery helper
+  checks the current owner and session, reads the full operation by quote ID
+  and requires `failed`, `retryableUnsigned: true` and the exact transaction
+  IDs in order. If any check fails, stop and reconcile. Otherwise review
+  those same transactions and give fresh approval in the signer.
 - **Unknown, signed or already submitted.** Reconcile custody and transaction
   status first. A missing reply or node rejection does not establish an
   unsigned failure. Do not start a replacement transfer or change the vector.
