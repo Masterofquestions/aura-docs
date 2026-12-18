@@ -319,8 +319,12 @@ Read the whole order's `status` and its `remainderStatus` separately.
 
 The initial `orderStatus` can be `open` even for a healthy immediate order.
 While matching is paused, an order that can wait keeps its hold and first
-turn. An IOC arriving during that pause closes unfilled and releases its reserve. A full
-service stop has [different rules](/api-reference/errors#trading-interruptions).
+turn. An IOC arriving during that pause closes unfilled immediately.
+It releases its reserve and cannot fill when matching resumes. Before
+reusing funds, confirm the terminal order state, check the actual hold
+and read the spendable balance. If you still see `pending`, reconcile
+that order first. A full service stop has
+[different rules](/api-reference/errors#trading-interruptions).
 
 The remainder can be `open`, `suspended` or absent even while the whole
 order is pending. For example, if 99 shares may return and one share
@@ -356,8 +360,13 @@ bound that the remaining size cannot meet (`unfillable-cost-bound`). A limit
 remainder below the principal minimum at its signed price can stay held
 while a match awaits a deposit. If it remains too small without that wait,
 Aura cancels it as `below-minimum-remainder` and lists it in Ended orders.
-Ordinary expiry, manual cancellation and ordinary IOC expiry are outside
-that filter.
+Only the untraded remainder is released. Earlier matches can still settle
+or unwind. Ordinary expiry, manual cancellation and ordinary IOC expiry
+are outside that filter.
+
+To reconcile a missing order, page through `status=all` and check its
+`endReason`, quantities and holds. Absence from Ended orders alone cannot
+tell you whether funds are available.
 
 ## Cancellation and dead-man switch
 
@@ -396,10 +405,15 @@ Cancel-all and timer changes require unrestricted cancellation rights. The
 dead-man switch covers the **whole account**. The single-market practice
 grant cannot arm it. For this separate exercise, get explicit consent and
 use a grant with Cancel, all markets, both sides and both outcomes. Arm
-before placing orders. Persist a new UUID as `armId` for this action.
+before placing orders. Load this grant as `timerAuthorization` on the
+server for the same account and builder. Persist a new UUID as `armId`
+for this action.
 
 ```ts
-const timer = tradingAura.orders.deadManSwitch
+const timerAura = createAuraClient({
+  baseUrl, developerKey, tradingAuthorization: timerAuthorization,
+})
+const timer = timerAura.orders.deadManSwitch
 const armed = await timer.arm({ idempotencyKey: armId, timeoutMs: 60_000 })
 ```
 

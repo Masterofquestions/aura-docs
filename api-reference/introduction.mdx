@@ -40,20 +40,29 @@ two files changed by line endings alone.
    `AURA_NETWORK` to the expected network from the kit. In the JavaScript
    and TypeScript snippets, supply those same values as `baseUrl` (without a
    trailing slash) and `expectedNetwork`. Keep them together for the entire run.
-2. Use the Aura app to [sign in](/api-reference/authentication#embedded-wallet)
-   and grant the example program permission to trade. Create the builder key
-   and supply its public ID and code for the [grant](/api-reference/authentication#grant-access-to-one-key).
+2. [Sign in](/api-reference/authentication#embedded-wallet) through the app.
+   Create the developer key with the builder's wallet session. Keep its
+   secret on the server. Give the trader the public key ID and builder code
+   for the [grant](/api-reference/authentication#grant-access-to-one-key).
    Practise [key replacement](/api-reference/authentication#replace-a-developer-key)
-   with the builder's session. The example starts from the prepared account.
+   with the builder's session and check existing orders and usage.
 3. Read the [network settings and book](/api-reference/quickstart).
    To practice with the [account-wide safety timer](/api-reference/place-your-first-order#cancellation-and-dead-man-switch),
    get separate consent for unrestricted cancellation and arm it before
    placing orders. On the seeded market, [place an order](/api-reference/place-your-first-order),
-   observe a fill and cancel resting quantity.
+   observe a fill and cancel resting quantity. If it fills completely,
+   use a separate resting order for cancellation. Check the remaining
+   grant limits and spendable balance before each order.
 4. Follow the fill through settlement and indexing. Verify the return of
    idle trading funds after cancellation. Compare fills, fees, holds and the
    final wallet balance with the expected amounts. Stop on any mismatch.
    Finish with an [unsigned withdrawal build](/api-reference/funding).
+
+When adapting the snippets, supply your own review screen and durable
+storage for requests, snapshots and stream cursors. Keep the wallet
+session in the browser and the builder credentials in a server-side
+secret store. If you use webhooks, persist deliveries before acknowledging
+them.
 
 At launch the mainnet origin is `https://api.aura.markets` and the network name
 is `mainnet`. It uses real funds. Never default to that origin for practice.

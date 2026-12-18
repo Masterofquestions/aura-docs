@@ -135,13 +135,16 @@ change fee or reward economics. Do not promise revenue share based on it.
 
 ## Webhooks
 
-Webhooks are durable, ordered per endpoint and delivered at least once.
+Aura queues deliveries durably in order per endpoint. Handle duplicate
+attempts. A source gap can leave events that were never queued, so replay
+alone cannot restore a complete history.
 
 - Verify HMAC against the exact raw body before parsing.
 - Reject timestamps outside the replay tolerance.
 - Enforce uniqueness on the endpoint ID and `x-aura-webhook-id` together.
 - Return success for an already-consumed event ID.
-- Echo the signed verification challenge header for endpoint activation.
+- Echo each valid verification challenge in `x-aura-webhook-challenge`
+  with a 2xx response, including duplicate challenges.
 - Store each signing secret by endpoint and generation in a server-side secret manager.
 - Inspect attempts. For a source gap, [verify again and reconcile](/api-reference/webhooks) before relying on the feed.
 
