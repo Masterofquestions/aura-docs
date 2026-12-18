@@ -30,12 +30,17 @@ root slot. Use `kind: "personal"` alone or `kind: "delegated"` with a
 The Factory build for the root requires an explicit source. Continuation
 slices inherit it and must omit the field.
 
+To set a categorical group's title and cover, include `linkedQuestion`
+in the first leg's metadata when proposing the group. The later link
+event cannot change them.
+
 For `POST /v1/tx/factory/link-proposals`, send the sibling proposal IDs
 as a JSON array. For example, the ID fields for master 20 and two siblings
 are `{"masterId":20,"linkedIds":[21,22]}`. Use positive safe integers.
 Include each sibling once, in the approved order, and exclude `masterId`.
-The atomic operation accepts 1 to 39 siblings. They must still be pending,
-uncounted and owned by the same signer. On a build retry keep the same
+The master must already count toward the creator limit. The atomic
+operation accepts 1 to 39 siblings. They must still be pending, uncounted
+and owned by the same signer. On a build retry keep the same
 master, ordered array, `masterQuestion` and `masterImageUrl`.
 
 The builder encodes `21,22,` for the contract's display field. Only that

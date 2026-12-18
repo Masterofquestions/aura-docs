@@ -416,9 +416,10 @@ Wallet events can lag by 30 seconds under load.
 While the sequencer works through a settlement backlog, the live stream can
 still show an old price level that no longer qualifies for a fill. Fetch a
 fresh `/v1/realtime/book/{marketId}/snapshot` before acting on a price.
-A cancel-all cutoff applies to matching and new reads immediately, but
-cached levels refresh separately for each market. While the book refreshes,
-stop quoting against it. Use the new `bookVersion` for a fresh quote.
+A cancel-all cutoff applies to matching and new reads immediately. Each
+cancellation page refreshes the cached book for its market. Other markets
+keep their incremental updates. While a book refreshes, stop quoting
+against it. Use the new `bookVersion` for a fresh quote.
 A market in the `closing` stage no longer accepts trading. Check releases
 separately from the market status. The separate aged book used for
 pricing and rewards serves a different purpose.
