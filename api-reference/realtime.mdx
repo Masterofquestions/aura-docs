@@ -193,7 +193,7 @@ means every share settled. Read `reason` on `order.expired` or
    reorganized batch can be retried. Check the individual matches, including
    skips. On the owner's `:settlements` feed, a leg's `settlement.failed`
    can report restoration in `disposition` and `statusAfter`. Deduplicate
-   private effects by `fillId` and revision. A rematch has a new identity.
+   private effects by `fillId` and revision. A rematch has a new match ID.
 4. For indexed fills use the **market address** or the user's `:fills` topic.
    Apply `data.operation` (insert, update or delete) by `data.key.id`.
    This is a row ID. Keep provisional and indexed trades separate until
@@ -234,6 +234,14 @@ The main projection emits these authenticated-account corrections:
 
 Treat `dispute_vote` rewards as historical only. The writer is retired.
 For current amounts, use published reward and earnings summaries.
+
+For a partial payout of referral fees, record only the amount paid. Keep
+the remaining balance outstanding. No row removal event is emitted for a
+partial payment. The Clearinghouse view `referralFeeStateOf` returns four
+values in order. These are the presence of an entry, amount, generation and
+`payableFromGeneration`. A remaining balance of at least 1 USDT is due
+next period. A smaller balance can wait up to seven reward periods from
+the oldest unpaid credit.
 
 Use `isRealtimeEventType(event, 'claimable_balance.changed')` from the builder
 SDK to narrow `data` to the documented exact payload. Events remain at least

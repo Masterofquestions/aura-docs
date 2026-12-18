@@ -46,8 +46,10 @@ signatures or raw signed payloads in logs or support messages.
   cancellation. An order blocked by payout needs a manual retry.
 - **Wallet recheck.** A temporary recheck can return `409` and block new
   exposure on that account. Cancels, timer operations and revoking trading
-  permission remain available. Reconcile before trying again.
-- **Full stop.** Unlike an ordinary matching pause, a full stop blocks
+  permission remain available. Follow the retry hint. On a busy wallet,
+  delegated cancellations and timer operations wait behind the owner's own
+  requests. Reconcile before trying again.
+- **Full stop.** Planned stops are announced. A full stop blocks
   placement and cancellation. Show the last confirmed state and its time.
   Deadlines keep running and holds can remain until recovery, with no
   guaranteed end time. Outstanding cancellations and elapsed deadlines

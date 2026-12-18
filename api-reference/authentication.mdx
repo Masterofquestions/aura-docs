@@ -163,6 +163,12 @@ frozen account reports the freeze. After thaw, sign in again. A mailed
 link to request codes again does not lift the limit of six codes per hour
 from one public IP address to one mailbox.
 
+Wallet sign-in counts across a shared IP alert operators. They do not block
+everyone on that network. Mailbox and account limits still apply. Session
+renewal and sign-out do not share an IP allowance. New sign-up email uses
+the provider's capacity left after reserving space for existing accounts
+and approvals. When that reserve runs out, new sign-ups also wait.
+
 ### Grouped wallet for reads and key management
 
 Use `publicAura.auth.challenge(address)` without a wallet session ID. Sign
@@ -228,9 +234,9 @@ Do not call wallet-svc or enclave internal routes.
 The first-party console keeps the same idempotency key when a create or rotation
 has an ambiguous transport failure. The service cannot return a lost
 secret on retry. Check the result first. If the write committed but
-the response was lost, the console
-reloads the resulting authorization ID and generation, then requires the user
-to rotate with a new idempotency key or revoke it. Reusing an idempotency key
+the response was lost, the console reloads the resulting authorization ID
+and generation. The user must then rotate the grant with a fresh idempotency key or
+revoke it. Reusing an idempotency key
 with different terms is a conflict. These recovery operations remain inside the
 passkey/action-bound console; there is no builder API route for them.
 

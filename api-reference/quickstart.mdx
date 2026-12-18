@@ -62,6 +62,10 @@ Keep all three identifiers from **one row**. To fetch another page pass
 | `marketAddress` | Alephium address for `/v1/markets/{address}` and its `orderbook`, `quote`, `trades`, `candles` and history routes. Also used by indexed fill events. |
 | `lifecycle.marketId` | 64 lowercase hex characters for the sequencer book, match and correction topics and semantic order body. If null, wait for registration or choose another row. |
 
+On a private order, `marketId` is the contract hex ID, `marketAddress`
+is the address and `marketIndexId` is the nullable catalog ID. Keep the
+accepted order even if its catalog row is still missing.
+
 ## 3. Read a versioned book snapshot
 
 Select the seeded market by its `marketAddress` in the list. Set
@@ -129,9 +133,14 @@ before placing anything. A quote never reserves a fill.
 | `limitPriceTick`, REST order book `price`, owner order `priceTick` | Integer ticks. Divide by `trading.pricePrecisionTicks` for a probability. At 1,000 ticks, 500 means 0.5. Orders must be strictly inside the scale. |
 | Realtime book `priceTick` and `quantity` | Strings containing integer ticks and share base units respectively. The REST order book's `totalQuantity` is human shares. |
 | `quantityBaseUnits`, collateral amounts and fees in base units | Unsigned integer strings. One share or token is `10 ** collateral.decimals` units. Launch USDTeth has six decimals, so ten shares are 10,000,000 units. The lot is a size increment. |
+| Owner ledger changes | A signed decimal integer string can be negative. Preserve the asset and its scale with each entry. |
 | REST `fillPrice` and `fillQuantity` | Decimal probability and human shares as strings. Use exact decimal arithmetic. Do not divide `fillPrice` by the tick scale again. |
 | Instant `fillTimestamp` and user vote `timestamp` | Unix milliseconds. |
 | Owner `createdAtMs`, `expiryMs` and `settlementDeadlineMs` | Unix milliseconds as decimal strings. Quote `quotedAt` and `expiresAt` are ISO timestamps. The response expiry is the short life of the quote. |
+
+Order sizes and bounds use uint128. Keep large identifiers and amounts
+as strings on the wire and use integer arithmetic. The creator reputation
+volume score uses its own scale of 18 decimals even with six-decimal USDT.
 
 ## 5. Read settled history
 

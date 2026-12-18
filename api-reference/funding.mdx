@@ -15,6 +15,20 @@ Use the [embedded wallet](/api-reference/authentication#embedded-wallet)
 cookie client `walletAura` and the same `expectedNetwork` throughout. Keep withdrawals in the first-party
 wallet flow. The builder's trading grant cannot approve them.
 
+## Transfers across networks
+
+Use the app for cross-chain transfers. The launch route uses Relay to or
+from USDT on Ethereum and a separate bridge between Ethereum and Alephium.
+Aura adds no surcharge. The bridge network cost comes from the customer's
+USDT. For a deposit, compare the direct bridge cost with the provider
+route. Above Relay's current per-transfer maximum, use the bridge directly.
+
+If the app is preparing an address, wait for it. If a credit is under
+review, contact support and do not deposit again. For a withdrawal the
+bridge has accepted, keep the proof and track it in the app. There is
+no automatic refund for a bridge delay. The customer bears the loss if
+the bridge never recovers.
+
 ## Balance and deposit requirements
 
 ```ts

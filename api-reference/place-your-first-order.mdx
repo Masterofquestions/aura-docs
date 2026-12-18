@@ -144,10 +144,13 @@ passes this timing check. Leave extra time for review and transmission.
 Even a longer expiry gives at most about 45 hours to trade.
 
 With less time, a new order can fail with `400 settlement_window_too_short`
-before funds are held. An accepted remainder stops trading and expires with
+before funds are held. For structured orders less than five seconds from
+expiry, the earlier `order_expiry_too_soon` check applies first. An
+accepted remainder stops trading and expires with
 `endReason` set to `settlement-window-closed`. Earlier matches keep their
 settlement obligations. If a payout delays processing, check the hold until
-the release appears.
+the release appears. Expiry processing releases reserves in groups, so each
+completed group can free its holds before the whole market finishes.
 
 The **quote** lasts only `trading.quoteLifetimeMs` (2,000 ms by default,
 10,000 ms maximum). Its `expiresAt` differs from the order's. Let the trader
@@ -268,7 +271,10 @@ to practice cancellation if the first fills completely.
 
 Choose exactly one size. Use positive base-unit integers written as decimal
 strings without signs or leading zeros. A quantity must be a whole number of
-lots. Use the same fields for quoting and placing. Omit `allowPartialFill`
+lots. Sizes and supplied bounds must fit uint128. The optional
+`expectedBookVersion` is also uint128. Ticks are integers from 1 to 999.
+If supplied, `feeCapBps` is an integer from 0 to 65535. Use the same terms
+for quoting and placing. Omit `allowPartialFill`
 or set it to `true`. All-or-none and fill-or-kill orders are unavailable.
 
 | Side and type | Size | `limitPriceTick` | `costBoundBaseUnits` |
@@ -282,7 +288,8 @@ or set it to `true`. All-or-none and fill-or-kill orders are unavailable.
 
 A market order never rests. For both market orders and immediately
 crossing limits, read `trading.maximumFillsPerBatch` from the deployment.
-This is the measured first-pass limit. There is no separate ceiling on the
+The launch measurement selects 17 or 16. Use the published value for
+each first pass. There is no separate ceiling on the
 value waiting to settle. If the limit prevents another executable fill,
 Aura cancels the remainder with `settlement-batch-fill-limit` and releases
 its unmatched reserve at once. Matched reserves stay held, including any
@@ -311,8 +318,8 @@ Read the whole order's `status` and its `remainderStatus` separately.
 | `expired` or `cancelled` | Read `endReason`. No shares can return to this order. Earlier trades may still settle or unwind, even after a final cancellation. |
 
 The initial `orderStatus` can be `open` even for a healthy immediate order.
-During a matching pause an order that can wait keeps its hold and first
-turn. An arriving IOC closes unfilled and releases its reserve. A full
+While matching is paused, an order that can wait keeps its hold and first
+turn. An IOC arriving during that pause closes unfilled and releases its reserve. A full
 service stop has [different rules](/api-reference/errors#trading-interruptions).
 
 The remainder can be `open`, `suspended` or absent even while the whole
@@ -341,7 +348,8 @@ positive matched pending amount. Each named status is exact. For example,
 see every accepted order.
 
 Use `status=ended` for venue endings such as a short settlement window,
-a batch capacity stop, a stale plan or an impossible cost bound. A limit
+a batch capacity stop, a stale plan (`stale-plan-remainder`) or a cost
+bound that the remaining size cannot meet (`unfillable-cost-bound`). A limit
 remainder below the principal minimum at its signed price can stay held
 while a match awaits a deposit. If it remains too small without that wait,
 Aura cancels it as `below-minimum-remainder` and lists it in Ended orders.

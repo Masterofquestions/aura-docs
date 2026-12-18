@@ -30,6 +30,10 @@ root slot. Use `kind: "personal"` alone or `kind: "delegated"` with a
 The Factory build for the root requires an explicit source. Continuation
 slices inherit it and must omit the field.
 
+For a proposal that links a group of markets, use comma-separated decimal
+IDs of 1 to 78 digits each. A final comma is optional. Other formats are
+refused before payment.
+
 Always use the current OpenAPI operation for the exact request and response.
 Wallet collateral deposits and withdrawals use the session-bound
 `/v1/funding` flow, not a generic build-tx tutorial.

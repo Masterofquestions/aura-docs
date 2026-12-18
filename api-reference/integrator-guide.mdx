@@ -98,6 +98,18 @@ A failed batch attempt can be retried. Even a final batch can have skipped
 every fill. Inspect each leg. A restored amount can match again under a
 new match ID.
 
+A trade waiting for a second node's evidence can keep both traders' funds
+held. Aura applies the result only after both nodes agree on the block and
+outcome. That wait alone does not pause matching across the venue. A
+settlement repair can pause all markets with no guaranteed finish time.
+
+If an earlier fill is finally reversed and makes a later unbatched, unsent
+trade provably impossible, the later trade unwinds immediately and both
+parties recover its reserves. For a trade definitively omitted from
+a replaced batch, the protected amounts stay held until chain evidence
+proves the deadline has passed without execution. No trade fee is due on
+that omission. Check the release before treating the funds as available.
+
 Book the trade once per `fillId` when the leg is settled and
 `accountingState` is `final`. Match it to the linked entry in
 `GET /v1/users/{address}/account/entries`. A `pending` leg lacks final evidence, a `void` leg
@@ -122,7 +134,7 @@ Webhooks are durable, ordered per endpoint and delivered at least once.
 
 - Verify HMAC against the exact raw body before parsing.
 - Reject timestamps outside the replay tolerance.
-- Deduplicate on `x-aura-webhook-id` with a database unique constraint.
+- Enforce uniqueness on the endpoint ID and `x-aura-webhook-id` together.
 - Return success for an already-consumed event ID.
 - Echo the signed verification challenge header for endpoint activation.
 - Store each signing secret by endpoint and generation in a server-side secret manager.
@@ -142,15 +154,17 @@ open. Never infer refusal from an absent row in a lagging view.
 With the owner's session, check
 `GET /v1/users/{address}/account/requests/{requestId}`. If the reply was
 lost before you learned the ID, look up the saved request identity.
-Reauthenticate as owner if needed. The lookup separates the first answer
-from current progress, who retries, the current `proofState` and the order.
+Reauthenticate as owner if needed. Read the first answer separately from
+current progress (`unknown`, `queued`, `refused` or `accepted`), the retry
+owner, `proofState` and the linked order.
 A read never signs or funds anything. If retry belongs to you, repeat
 only the identical authorized request. After [key replacement](/api-reference/authentication#replace-a-developer-key),
-keep the saved request history.
+keep the saved request history. A rotated key uses the same request IDs.
+There is no new request namespace.
 
 | Operation | Identity and recovery |
 | --- | --- |
-| `POST /v1/orders` | The normalized body is scoped to the trading authorization and its generation. Reuse the exact `clientOrderId`, `expiresAt`, market, side, outcome, quantity or budget, price, limits and book version. Changing even the expiry creates a different request. Reconcile before changing terms or grants. A freeze refusal (`403`) stored after reservation remains final for that request after thaw. Get a new grant and start a new order only after reconciling. |
+| `POST /v1/orders` | The normalized body is scoped to the trading authorization and its generation. Reuse the exact `clientOrderId`, `expiresAt`, market, side, outcome, quantity or budget, price, limits and book version. Changing even the expiry creates a different request. Reconcile before changing terms or grants. A stored freeze refusal (`403`) stays final after thaw. Sign in again, obtain a new grant and reconcile before starting a new order. |
 | `POST /v1/orders/raw` | Preserve the exact intent bytes, client ID, plan and witnesses. Never sign a replacement to resolve uncertainty. |
 | `POST /v1/orders/cancel` | Keep the exact command bytes and kind (`cancel` or `cancelAll`), including nonce, target and cutoff. Check command progress and remaining orders. |
 | `POST /v1/orders/cancel-batch` | Persist `idempotencyKey` **in JSON** with the selection. Send that key in JSON to `POST /v1/orders/cancel-batch/status`. Resume an unfinished caller-owned page unchanged. After it finishes, advance with `beforeSequence` from `selection.nextBeforeSequence` and a fresh key only when `selection.truncated` is true. |
