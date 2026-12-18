@@ -23,6 +23,13 @@ submitted internally under the user's restricted enclave authorization.
 | Governance | cast an on-chain vote |
 | Factory | propose markets and submit/link proposals |
 
+For a proposal preview, send a nonblank question. On
+`POST /v1/proposals/validate`, omitting `slotSource` estimates a personal
+root slot. Use `kind: "personal"` alone or `kind: "delegated"` with a
+64-character lowercase hex `delegationId`. Malformed values are rejected.
+The Factory build for the root requires an explicit source. Continuation
+slices inherit it and must omit the field.
+
 Always use the current OpenAPI operation for the exact request and response.
 Wallet collateral deposits and withdrawals use the session-bound
 `/v1/funding` flow, not a generic build-tx tutorial.

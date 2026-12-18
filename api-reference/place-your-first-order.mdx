@@ -337,7 +337,8 @@ On `GET /v1/users/{address}/orders`, omission means `status=working`.
 It includes open, suspended and pending orders plus any order with a
 positive matched pending amount. Each named status is exact. For example,
 `status=open` misses pending orders with open remainders. Start
-`status=all` at its own first page to see every accepted order.
+`GET /v1/users/{address}/orders?status=all` at its own first page to
+see every accepted order.
 
 Use `status=ended` for venue endings such as a short settlement window,
 a batch capacity stop, a stale plan or an impossible cost bound. A limit

@@ -4,7 +4,9 @@ sidebarTitle: "Funding"
 description: "Read exact collateral state and safely deposit or withdraw through Aura's session-bound native funding API."
 ---
 
-Funding is wallet authority, not builder authority. Every `/v1/funding` route
+This guide covers native Alephium transfers. Use the separate routed flow
+for withdrawals to other networks. Only the wallet owner can authorize
+native funding. Every `/v1/funding` route
 requires the matching wallet session. Withdrawal quote/build calls also require
 CSRF for cookie sessions and explicitly reject developer keys and restricted
 trading authorizations.
@@ -33,8 +35,18 @@ obligation holds, pending settlements and a truncated sequencer risk snapshot.
 
 `depositRequirements()` returns the current network, collateral token, native
 Alephium wallet destination, dust requirement and confirmation count. Read it
-at action time rather than persisting deployment constants. Accepted BUY orders
-use automatic JIT funding; builders do not construct that transfer.
+at action time rather than persisting deployment constants.
+
+A BUY can use available sale proceeds still on Aura. Where a deposit is
+required, the wallet handles it automatically after verified acceptance.
+An order marked to lapse stays unfunded even if its receipt arrives later.
+Builders never construct that transfer. Use the quoted spendable amount
+and avoid adding proceeds a second time.
+
+A wallet with many separate coins may need several transfers to itself
+before a trade or withdrawal. The user approves each exact network fee.
+Preparing coins does not submit the requested transfer. If you confirm
+nothing was sent, review a fresh quote. Otherwise reconcile first.
 
 `requirements.requiredConfirmations` is obtained from wallet-svc over its
 authenticated internal channel and is a positive integer runtime policy. Do
@@ -44,6 +56,12 @@ freeze the funding flow and retry with backoff rather than guessing.
 
 After a deposit transaction is submitted, reconcile its transaction ID at
 `GET /v1/transactions/{txId}` and follow private funding realtime events.
+
+A missing deposit transaction alone cannot release a hold. For a conflicting
+spend, the deposit must be at least an hour old and two nodes must confirm
+the other spend at the required depth and again ten minutes later. Check
+actual releases. A late verified movement can still affect the balance
+after a funding failure without reopening the order.
 
 ## Funding history and status
 
@@ -93,6 +111,24 @@ Include only `expectedAmountBaseUnits` (the quoted `amountBaseUnits`) and
 `expectedBalanceRevision` (unchanged). On `409 trading_return_requote`,
 fetch and review a fresh quote. For `queued` or `returning`, wait for
 confirmation and check the plural history before counting the funds.
+
+If the POST reply is lost, read the same return status first. Resubmit
+only while eligible with the same amount and balance revision. Review a
+fresh quote if either changed.
+
+An automatic return ordinarily needs about ten quiet minutes with no
+open order, hold or unsettled trade. An order awaiting funding counts.
+For a trade proved omitted from settlement, automatic returns can still
+pay the otherwise eligible balance outside the protected reserve. That
+exception does not extend to requested returns or withdrawals.
+
+During an automatic return, trading on that account may pause. Distinguish
+preparing, checking a possible send, sent awaiting confirmation, released
+without sending and confirmed. Show the amount and start time. A changed
+balance can end the pause while Aura is still checking whether the return
+paid. A send can take indefinitely to resolve. The owner can withdraw
+the trading balance directly for the network fee. The pause carries no
+compensation. This is separate from a native wallet withdrawal.
 
 ## Native withdrawal
 

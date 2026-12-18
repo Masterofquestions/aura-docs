@@ -8,7 +8,8 @@ Choose credentials and delivery mechanisms by capability, not convenience.
 | Integration | Developer key | User session | Restricted trading authorization |
 | --- | --- | --- | --- |
 | Public market-data page | Optional | No | No |
-| Server-side public feed or webhook | Yes | No | No |
+| Public feed | Optional | No | No |
+| Public webhook | Yes | No | No |
 | Private portfolio/account view | Yes for builder quota | **Matching user** | No |
 | Place BUY/SELL orders | **`trade:place`** | No on the order request | **Matching user, capped** |
 | Cancel or run a dead-man switch | **`trade:cancel`** | No on the order request | **Matching user, capped** |
@@ -20,10 +21,13 @@ keys; Aura intentionally has no raw seed export.
 ## Bootstrap from canonical state
 
 1. Fetch `GET /v1/protocol/config` and verify the environment.
-2. Fetch the relevant REST snapshot.
-3. Connect to schema-v2 SSE after the snapshot's `streamCursor`.
-4. Apply events idempotently by durable event ID.
-5. On a reset, replace state from a new snapshot.
+2. Open the relevant snapshot and check which streams it covers.
+3. Start schema-v2 SSE at its `streamCursor`. Buffer changes durably while
+   downloading the remaining pages. Keep each page cursor separate.
+4. Install the complete snapshot and apply changes in order. Commit each
+   resume position with the data. Deduplicate by event ID and revision.
+5. On a replay reset, [recover every view](/api-reference/realtime#reset-means-replace-state)
+   on the connection.
 
 Do not hard-code collateral decimals, fees, contract addresses, topic patterns,
 batch limits or intent lifetimes. Configuration changes carry an ETag and a
@@ -31,11 +35,11 @@ batch limits or intent lifetimes. Configuration changes carry an ETag and a
 
 ## Public book versus qualified pricing state
 
-The public execution book updates immediately. Aura may also maintain a
-time-qualified view for pricing and liquidity rewards. Use the immediate book
-for quoting/trading and the qualified feed only for the purpose documented by
-that endpoint. A 30-second qualification delay is not a reason to add stale
-polling to execution surfaces.
+Use a fresh executable book snapshot for quoting and trading. A live level
+can be stale during a backlog or while a cancel-all refresh reaches each
+market. A hidden order may still prevent a crossing limit order. Refresh
+and requote after a temporary refusal. Use the separate time-qualified
+view only for the pricing or rewards purpose the endpoint describes.
 
 ## Quote before acting
 
@@ -50,7 +54,9 @@ matcher, fee and rounding implementation. Inspect:
 - spendable state when a wallet session is present;
 - every warning.
 
-Quotes are simulations, not reservations.
+A quote reserves nothing. If a referral check times out, request a fresh
+quote to preserve attribution. During a confirmed referral service outage,
+trading continues without a referrer and the treasury keeps that share.
 
 ## Private account composition
 
@@ -59,15 +65,53 @@ state with explicit provenance. The path address must match the session. Never
 add raw balance, pending deposit and spendable balance together; the response
 already avoids double counting holds and obligations.
 
-Large order and position collections are truncated with cursor-paginated
-continuations. Keep the snapshot cursor so private SSE can safely catch up.
+### Download a complete account
+
+1. Start with the owner's session and, if you send a developer key,
+   `account:read`. Keep `snapshotId`, `asOf`, the source versions and
+   coverage. The page and stream cursors serve different purposes.
+2. Follow each continuation until `nextCursor` is null, including nested
+   pages. Keep the same snapshot, account and filters. Check `orders`,
+   `holds`, `pendingSettlements` and `positions` separately. The account
+   starts with working orders. For every accepted order, start
+   `GET /v1/users/{address}/orders?status=all` on its own first page.
+3. Each new page extends the inactivity window shown by `inactiveAfter`.
+   Repeating one page cannot keep the download alive indefinitely. If the
+   snapshot expires or becomes invalid, discard the unfinished reconstruction
+   and restart **all** collections from page one.
+4. Install the complete result together. Page through
+   `GET /v1/users/{address}/account/changes` to a new fixed revision.
+   Include changes without stream events. Apply a revision only after
+   collecting all its members. Reconcile buffered events against those
+   revisions before switching to live updates.
+
+Use full reservation totals, including suspended amounts. Do not compute
+available shares from the first page of holds. Keep separate totals for
+each market and outcome. [Wallet history](/api-reference/funding#funding-history-and-status)
+has its own cursors and can return an empty page with a continuation.
 
 ## Provisional execution and final analytics
 
-An accepted/matched order is not automatically a settled fill. Funding can
-fail, a match can unwind, and chain settlement can reorg or recover. Keep those
-states visible. Use settled records only for final volume, P&L, creator fees,
-referral earnings and builder attribution analytics.
+A match is provisional. In `GET /v1/users/{address}/account/fills`, a leg
+starts `committed` and may be `batched`, redrafted, `settled` or `unwound`.
+A failed batch attempt can be retried. Even a final batch can have skipped
+every fill. Inspect each leg. A restored amount can match again under a
+new match ID.
+
+Book the trade once per `fillId` when the leg is settled and
+`accountingState` is `final`. Match it to the linked entry in
+`GET /v1/users/{address}/account/entries`. A `pending` leg lacks final evidence, a `void` leg
+books zero and a `disputed` leg needs reconciliation. A released hold
+changes availability. It adds no cash entry.
+
+- For each leg, principal is the share quantity in base units times that
+  leg's execution tick divided by 1,000, rounded down. The maker pays
+  zero. The taker's fee is already in `netCollateralBaseUnits`. A BUY
+  debits principal plus fee. A SELL credits principal less fee.
+- Reconcile opening balance plus signed entries to closing balance for
+  each asset and account. Keep network fees, transfers, returns and
+  rewards separate. If a trade cannot be verified, Aura withholds the
+  P&L total. This does not change balances or fees.
 
 Detached `builderCode` attribution is attribution-only at launch. It does not
 change fee or reward economics. Do not promise revenue share based on it.
@@ -89,39 +133,100 @@ revoke private webhook access without the builder's developer key.
 
 ## Idempotent writes and partial success
 
-Persist the request before sending it. On a lost reply, use the rule for
-that operation. A header alone cannot recover an order, batch or timer.
+Save the exact body, operation, network, venue, owner, authorization ID
+and generation and request identity before sending. A timeout, a lost
+reply or a venue `504` can mean **outcome unknown** for an order, cancel,
+cancel-all, cancel batch or dead-man switch operation. Keep the exposure
+open. Never infer refusal from an absent row in a lagging view.
+
+With the owner's session, check
+`GET /v1/users/{address}/account/requests/{requestId}`. If the reply was
+lost before you learned the ID, look up the saved request identity.
+Reauthenticate as owner if needed. The lookup separates the first answer
+from current progress, who retries, the current `proofState` and the order.
+A read never signs or funds anything. If retry belongs to you, repeat
+only the identical authorized request. After [key replacement](/api-reference/authentication#replace-a-developer-key),
+keep the saved request history.
 
 | Operation | Identity and recovery |
 | --- | --- |
 | `POST /v1/orders` | The normalized body is scoped to the trading authorization and its generation. Reuse the exact `clientOrderId`, `expiresAt`, market, side, outcome, quantity or budget, price, limits and book version. Changing even the expiry creates a different request. Reconcile before changing terms or grants. A freeze refusal (`403`) stored after reservation remains final for that request after thaw. Get a new grant and start a new order only after reconciling. |
-| `POST /v1/orders/cancel` | Keep the exact unsigned command and its kind. Reconcile the target order before issuing another command. |
-| `POST /v1/orders/cancel-batch` | Persist `idempotencyKey` **in JSON** with the selection. Send that key in JSON to `POST /v1/orders/cancel-batch/status`. Retry the same page unchanged after a temporary failure. Advance with `beforeSequence` from `selection.nextBeforeSequence` and a fresh key only when `selection.truncated` is true. |
+| `POST /v1/orders/raw` | Preserve the exact intent bytes, client ID, plan and witnesses. Never sign a replacement to resolve uncertainty. |
+| `POST /v1/orders/cancel` | Keep the exact command bytes and kind (`cancel` or `cancelAll`), including nonce, target and cutoff. Check command progress and remaining orders. |
+| `POST /v1/orders/cancel-batch` | Persist `idempotencyKey` **in JSON** with the selection. Send that key in JSON to `POST /v1/orders/cancel-batch/status`. Resume an unfinished caller-owned page unchanged. After it finishes, advance with `beforeSequence` from `selection.nextBeforeSequence` and a fresh key only when `selection.truncated` is true. |
 | Dead-man switch | Arm with `idempotencyKey` and `timeoutMs` in JSON. Refresh and disarm each take a new `idempotencyKey` in JSON. Retry the same action with the same key. Check `POST /v1/orders/dead-man-switch/status` with `{}`. A stored freeze refusal (`403`) replays for the same key after thaw. With a new grant, check timer status and use a fresh `idempotencyKey` for a newly approved action. |
 | Developer key creation or rotation | Save the `idempotency-key` header. After a lost reply retry unchanged. On `idempotency_secret_unrecoverable`, list the keys and identify the committed key. Follow all pages if needed. For a lost secret use the [key replacement steps](/api-reference/authentication#replace-a-developer-key) with a fresh operation UUID. |
 | Webhook creation or rotation | Keep the `idempotency-key` header. An [exact retry](/api-reference/webhooks) can recover the original generation and signing secret for up to 24 hours. |
 | Native withdrawal | Keep the JSON `idempotencyKey` and quote ID. Follow the [withdrawal recovery rules](/api-reference/funding) before creating a replacement. |
 
-An exact order retry returns the original response. For the current state,
-page through `GET /v1/users/{address}/orders?status=all` with the owner's
-session and match `id` to the intent hash. If acceptance is unclear, reconcile
-private orders and account state before taking more action.
+### Acceptance and proof
 
-With `receiptPending: true` the venue accepted the request without returning
-its signed receipt. A BUY cannot be funded without that receipt and will
-lapse at its funding deadline. Check status and place it again only once
-it has lapsed. A successful cancellation or successful batch item with this
-flag already took effect. Do not submit it again.
+An exact order replay returns the original answer, including the initial
+`orderStatus`. For current exposure read the [owner order](/api-reference/place-your-first-order#follow-execution-and-settlement)
+whose `orderId` equals `intentHash`. With a single cancel save `commandHash`.
 
-For `503 payout_in_progress` check `error.details.cancelQueued`. If true,
-the wallet will retry that cancellation. Treat the order as live until
-confirmed. Otherwise wait for `Retry-After` before retrying the identical
-request. Aura does not automatically retry a blocked order.
+An accepted placement or single cancel has a signed `receipt` or both
+`receipt: null` and `receiptPending: true`. Null alone is insufficient.
+Current proof can be `pending`, `signed` or permanently `unavailable`.
+A SELL or cancellation stands even if proof never arrives. For a BUY
+that needs funding, distinguish three cases.
 
-A restricted batch can be refused as a whole before signing if any target
-is unknown or outside the grant. Once admitted, cancellation is non-atomic.
-Read every item, including on HTTP `207`. A fill can win the race on one
-order while another cancellation succeeds.
+- If marked to lapse, wait for the funding deadline and verify lapse
+  before placing a new order. Later proof cannot start a deposit.
+- If funding already started, follow the same deposit to completion.
+- If the wallet cannot verify a signed reply, check the same order first.
+  The deposit can proceed once acceptance and the reply are verified.
+
+### Cancellation progress
+
+- **Direct or batch.** Check eligible open and suspended amounts. A new
+  direct request against a closed, expired or fully matched order returns
+  `409`. At effect, `consumedOpen` includes any held tail. The private
+  result separates `consumedOpenQuantityBaseUnits` and
+  `consumedSuspendedQuantityBaseUnits`. Neither includes matched shares.
+- **Cancel-all.** Unrestricted cancellation permission is required. A
+  scope covers one market or all markets through the signed creation
+  cutoff, inclusive. The lookback is one hour. An already covered cutoff
+  returns `409`. At acceptance, matching and fresh reads respect the
+  cutoff. Track progress until every covered remainder is processed.
+  Public book caches refresh market by market. A local cancellation can
+  complete without an on-chain transaction.
+- **Batch selection.** Supply 1–100 distinct intent hashes, `all: true`
+  or a market with optional side, outcome and client ID filters. Only
+  selector pages take `beforeSequence`. Account-wide selection requires
+  unrestricted cancellation. The key fixes the selection, even if empty.
+  Changing the body, grant generation or cursor under it conflicts.
+  Recheck working orders after the last page for additions or restorations.
+- **Refusal before signing.** A restricted selection fails as a whole
+  for an out-of-scope target (`403`) or an unknown explicit target (`404`).
+  Only explicit selection identifies the first failing order. A temporary
+  inability to verify a target can return `503`. If you lose the reply,
+  check status for the wallet's final refusal and reason. Orders may still
+  trade.
+- **Admitted batch.** Processing is non-atomic. Read every item by ordinal,
+  even on HTTP `207`. A `succeeded` item with `receiptPending: true` already
+  counts. Batch items carry no signed receipt. A `failed` item stays failed
+  on replay. Any pending item makes the batch `pending`. Once none remain,
+  any failure means `partial`, even if all failed. Otherwise it is `complete`.
+
+### Payout delays
+
+A `503 payout_in_progress` with `error.details.cancelQueued=true` means
+the wallet owns the retry. If the reply or flag was lost, check the request
+record first. When you own retry, honor `Retry-After` or
+`error.details.retryAfterSeconds`. A blocked placement requires a manual
+retry. Recheck the original terms and expiry before resubmitting it.
+
+For a queued cancellation, watch progress instead of resending. The wallet
+retries with bounded waits but no overall time limit until acceptance or
+definite refusal. Previous successes stand. If the grant ends, the wallet
+drops unfinished work it can no longer authorize. The owner can cancel
+directly. Treat unconfirmed targets as live.
+
+The signed-in app checks for failures on return and every 30 seconds
+while visible and online. It shows the unread count and lets the user
+page through warnings without dismissing them. Warnings persist until
+dismissed. Reading one cancels nothing. An offline app cannot alert you.
 
 ## Transaction reconciliation
 
@@ -134,9 +239,21 @@ contains owner-sanitized `privateAccount.matches` and `privateAccount.cancellati
 Absence or an unavailable lookup is not proof that a chain transaction failed;
 continue using the explicit lookup/found/chain states.
 
+Keep the indexed instant-fill leg number separate from the sequencer's
+`matchIds`. They use different numbering. An attempt's `batchState`,
+an owner's `matchState`, cancellation relay status and `aura.reorgStatus`
+answer different questions. Follow successor attempts and reconcile with
+the owner's fill history before booking money.
+
 ## Historical data provenance
 
-- Candles are aggregated from settled Clearinghouse fills.
+- A public trade can have two indexed legs. Retain the final `-a` or `-b`
+  on `txId` for leg identity. To reconstruct candles, group within the
+  market by `fillTimestamp` and `txId` with only that final suffix removed.
+  Fall back to row ID for a null transaction ID. Normalize NO prices to
+  one minus price, check normalized prices agree and count the maximum
+  quantity once. Carry groups across pages. A limited feed cannot prove
+  complete volume.
 - Retained book samples are raw one-minute observations with explicit gaps.
 - Late indexing, reorg and settlement corrections replace affected projections.
 - Aura never invents historical depth it did not retain.
